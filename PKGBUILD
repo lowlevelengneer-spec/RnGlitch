@@ -1,7 +1,7 @@
 # Maintainer: RnGlitch contributors
 
 pkgname=rnglitch
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Buffered video glitcher with temporal jerks and black/centre weighted effects"
 arch=('x86_64')
