@@ -19,6 +19,24 @@ void Pipeline::triggerBurst() { player_.forceBurst(std::max(1, params_->snapshot
 void Pipeline::triggerFreeze() { player_.forceFreeze(std::max(1, params_->snapshot().fps * 2 / 3)); }
 void Pipeline::triggerChew() { player_.forceChew(); }
 
+void Pipeline::setAudioEnabled(bool enabled, const std::string& mode) {
+    audioRequested_.store(enabled);
+    if (!enabled) {
+        audio_.stop();
+        return;
+    }
+    if (audio_.running()) return;
+    std::string error;
+    const std::string device = resolveAudioDevice(mode.empty() ? "monitor" : mode);
+    if (!audio_.start(opts_.ffmpegBin, device, error)) {
+        std::fprintf(stderr, "rnglitch: audio tap failed to start: %s\n", error.c_str());
+    } else {
+        std::printf("rnglitch: audio tap on (%s)\n", device.c_str());
+    }
+}
+
+bool Pipeline::audioEnabled() const { return audioRequested_.load(); }
+
 void Pipeline::setDemoMode(bool enabled) {
     if (source_) source_->setDemoMode(enabled);
 }
@@ -41,6 +59,14 @@ PipelineStats Pipeline::stats() const {
     s.nearLive = params_->snapshot().nearLive;
     s.demoRequested = source_ && source_->demoMode();
     s.demo = source_ && source_->effectiveDemo();
+    {
+        AudioAnalyzer::Snapshot a = audio_.snapshot();
+        s.audioOn = audioRequested_.load(); // intent; availability is separate
+        s.audioAvailable = a.available;
+        s.audioLevel = a.level;
+        s.audioBeat = a.beat;
+        s.bpm = a.bpm;
+    }
     if (startedAt_.time_since_epoch().count() > 0) {
         s.uptimeSec = int64_t(
             std::chrono::duration_cast<std::chrono::seconds>(
@@ -82,6 +108,9 @@ int Pipeline::run() {
     Frame frame;
     int64_t tick = 0;
     int64_t outCount = 0;
+    // Audio-reactive state: last seen beat + reaction cooldowns (in ticks).
+    uint64_t lastBeatSeq = 0;
+    int chewCooldown = 0, burstCooldown = 0, tearCooldown = 0;
 
     while (!stopRequested_.load()) {
         if (opts_.realtime) {
@@ -106,6 +135,35 @@ int Pipeline::run() {
         size_t wantCap = size_t(effBufferSec * curFps) + size_t(2 * curFps) + 64;
         if (ring_.capacity() < wantCap) ring_.resize(wantCap);
 
+        // --- audio reactions: beats make the video chew / burst / tear,
+        //     sustained loudness ("drama") pushes the spatial glitch harder.
+        AudioAnalyzer::Snapshot audioSnap;
+        bool audioLive = false;
+        if (audioRequested_.load()) {
+            audioSnap = audio_.snapshot();
+            audioLive = audioSnap.available;
+            if (audioSnap.beatSeq != lastBeatSeq) {
+                lastBeatSeq = audioSnap.beatSeq;
+                const double react = p.audioReactivity;
+                const double eff = audioSnap.lastBeatStrength * react;
+                if (react > 0.01 && eff > 0.25 && chewCooldown <= 0 && p.nearLive &&
+                    p.chewAmplitude > 0.001 && !player_.chewing()) {
+                    player_.forceChew(); // on the beat: chew!
+                    chewCooldown = std::max(2, int(curFps * 0.8));
+                } else if (react > 0.01 && eff > 0.12 && burstCooldown <= 0) {
+                    player_.forceBurst(std::max(2, curFps / 3));
+                    burstCooldown = std::max(2, int(curFps * 0.6));
+                }
+                if (react > 0.01 && eff > 0.35 && tearCooldown <= 0) {
+                    effects_.triggerVerticalTear();
+                    tearCooldown = std::max(2, int(curFps * 1.5));
+                }
+            }
+        }
+        if (chewCooldown > 0) --chewCooldown;
+        if (burstCooldown > 0) --burstCooldown;
+        if (tearCooldown > 0) --tearCooldown;
+
         int64_t seq = -1;
         bool have = player_.next(ring_, p, curFps, readerDone_.load(), seq);
         if (!have) {
@@ -116,7 +174,14 @@ int Pipeline::run() {
         if (!ring_.getCopy(seq, frame)) continue; // overwritten meanwhile; skip a tick
 
         double burst = player_.burstEnvelope();
-        effects_.apply(frame, p, burst, tick);
+        Params ep = p;
+        if (audioLive && p.audioReactivity > 0.001) {
+            const double lvl = std::min(1.0, audioSnap.level * 3.0); // RMS 0.33 -> full
+            const double r = p.audioReactivity;
+            ep.intensity *= (1.0 + 0.6 * r * lvl + 0.4 * r * audioSnap.beat);
+            ep.noise = std::min(1.0, ep.noise * (1.0 + 0.8 * r * lvl));
+        }
+        effects_.apply(frame, ep, burst, tick);
 
         if (!sink_->writeFrame(frame)) {
             sinkOk = false;
@@ -140,6 +205,7 @@ int Pipeline::run() {
     }
 
     stopRequested_ = true;
+    audio_.stop();
     if (source_) source_->stop();
     if (reader.joinable()) reader.join();
     bool sinkClosedOk = sink_->close();

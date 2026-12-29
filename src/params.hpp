@@ -14,6 +14,8 @@ struct Params {
     double intensity = 0.7;     // master spatial-glitch strength, 0..2
     int pixelate = 8;           // mosaic block size in px, 0 = off, 2..40
     double tear = 0.7;          // horizontal band tearing, 0..1
+    double verticalTear = 0.5;  // rare vertical band tears (column slices shifted
+                                // vertically), 0..1; also fired by loud audio beats
     int rgbSplit = 3;           // R/B channel shift in px, 0..32
     double noise = 0.4;         // weighted noise injection, 0..1
     double blackBoost = 2.5;    // darkness emphasis exponent, 0..6 (0 = flat)
@@ -28,6 +30,8 @@ struct Params {
     int fps = 30;               // output/processing frame rate, 5..60; applied live by
                                 // the pipeline (pacing + player timing). The source may
                                 // cap the effective rate (camera/demo feed rate).
+    double audioReactivity = 0.7; // how strongly audio beats/level drive chews,
+                                // bursts and vertical tears, 0..1 (needs audio on)
     int bitrateKbps = 0;        // output encoder bitrate for file/URL sinks, kbit/s,
                                 // 0 = encoder default (CRF/quality mode). Applied when
                                 // the sink (process) starts; not used for loopback/raw.
@@ -40,6 +44,8 @@ inline Params clampParams(Params p) {
     p.pixelate = std::min(40, std::max(0, p.pixelate));
     if (p.pixelate == 1) p.pixelate = 2;
     p.tear = std::min(1.0, std::max(0.0, p.tear));
+    p.verticalTear = std::min(1.0, std::max(0.0, p.verticalTear));
+    p.audioReactivity = std::min(1.0, std::max(0.0, p.audioReactivity));
     p.rgbSplit = std::min(32, std::max(0, p.rgbSplit));
     p.noise = std::min(1.0, std::max(0.0, p.noise));
     p.blackBoost = std::min(6.0, std::max(0.0, p.blackBoost));
@@ -59,11 +65,12 @@ inline std::string paramsToJson(const Params& p) {
                   "{\"enabled\":%s,\"intensity\":%.4g,\"pixelate\":%d,\"tear\":%.4g,"
                   "\"rgbSplit\":%d,\"noise\":%.4g,\"blackBoost\":%.4g,\"centerFocus\":%.4g,"
                   "\"jerkiness\":%.4g,\"chewAmplitude\":%.4g,\"chewFrequency\":%.4g,"
-                  "\"bufferSeconds\":%.4g,\"nearLive\":%s,\"fps\":%d,\"bitrateKbps\":%d}",
+                  "\"bufferSeconds\":%.4g,\"nearLive\":%s,\"fps\":%d,\"bitrateKbps\":%d,"
+                  "\"verticalTear\":%.4g,\"audioReactivity\":%.4g}",
                   p.enabled ? "true" : "false", p.intensity, p.pixelate, p.tear, p.rgbSplit,
                   p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.chewAmplitude,
                   p.chewFrequency, p.bufferSeconds, p.nearLive ? "true" : "false",
-                  p.fps, p.bitrateKbps);
+                  p.fps, p.bitrateKbps, p.verticalTear, p.audioReactivity);
     return std::string(buf);
 }
 
@@ -119,6 +126,8 @@ inline void applyParamsJson(Params& p, const std::string& body) {
     if (detail::jsonGetBool(body, "nearLive", b)) p.nearLive = b;
     if (detail::jsonGetDouble(body, "fps", v)) p.fps = int(v);
     if (detail::jsonGetDouble(body, "bitrateKbps", v)) p.bitrateKbps = int(v);
+    if (detail::jsonGetDouble(body, "verticalTear", v)) p.verticalTear = v;
+    if (detail::jsonGetDouble(body, "audioReactivity", v)) p.audioReactivity = v;
     p = clampParams(p);
 }
 

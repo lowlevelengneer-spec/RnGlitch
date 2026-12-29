@@ -25,10 +25,15 @@ public:
 
     void apply(Frame& frame, const Params& params, double burst, int64_t tick);
 
+    // Force a vertical tear on the next apply() call (used for loud audio
+    // beats). Consumed by apply().
+    void triggerVerticalTear() { verticalTearQueued_ = true; }
+
 private:
     void ensureCenterMap(int w, int h, double focus);
 
     FastRNG rng_;
+    bool verticalTearQueued_ = false;
     std::vector<float> centerW_; // cached per (w,h,focus)
     int centerMapW_ = 0, centerMapH_ = 0;
     double centerFocus_ = -1.0;

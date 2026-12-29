@@ -143,6 +143,67 @@ void Effects::apply(Frame& frame, const Params& p, double burst, int64_t tick) {
         }
     }
 
+    // ---- vertical tear: rare vertical slices shifted up/down (the classic
+    //      "signal slipped sideways" glitch, rotated 90°). Bands are picked
+    //      by accumulated per-column weight (dark, central columns first),
+    //      and the shift is gated per pixel by the same weight map, so the
+    //      tear bites hardest into the dark centre. Base rate is low
+    //      (~verticalTear * 1.2% of frames) and bursts/forced triggers
+    //      (audio beats) make it fire more often.
+    {
+        const bool forced = verticalTearQueued_;
+        verticalTearQueued_ = false;
+        double prob = p.verticalTear * 0.012 + (burst > 0.5 ? burst * 0.08 : 0.0);
+        if (forced || (p.verticalTear > 0.001 && rng_.nextFloat() < prob)) {
+            // Column weights -> cumulative distribution for band picking.
+            std::vector<double> colW(w, 0.0);
+            for (int x = 0; x < w; ++x) {
+                double sum = 0.0;
+                for (int y = 0; y < h; ++y) sum += weight[size_t(y * w + x)];
+                colW[x] = sum + 1e-6;
+            }
+            std::vector<double> cum(w);
+            double tot = 0.0;
+            for (int x = 0; x < w; ++x) {
+                tot += colW[x];
+                cum[x] = tot;
+            }
+            auto pickCol = [&]() {
+                double t = rng_.nextFloat() * tot;
+                int lo = 0, hi = w - 1;
+                while (lo < hi) {
+                    int mid = (lo + hi) / 2;
+                    if (cum[mid] < t) lo = mid + 1; else hi = mid;
+                }
+                return lo;
+            };
+            int bands = 1;
+            if (rng_.nextFloat() < p.verticalTear * 0.6) ++bands;
+            if (burst > 0.3 || forced) ++bands;
+            bands = std::min(3, bands);
+            for (int b = 0; b < bands; ++b) {
+                int cx = pickCol();
+                int bw = rng_.rangeInt(3, 36) + int(burst * 16);
+                int x0 = std::max(0, cx - bw / 2);
+                int x1 = std::min(w, x0 + bw);
+                int dy = int((6 + rng_.nextFloat() * 90) * (0.3 + p.verticalTear));
+                dy = std::min(std::max(2, dy), std::max(2, h / 2));
+                if (rng_.nextFloat() < 0.5) dy = -dy;
+                for (int x = x0; x < x1; ++x) {
+                    for (int y = 0; y < h; ++y) {
+                        size_t i = size_t(y * w + x);
+                        if (rng_.nextFloat() < 0.15f + 0.85f * weight[i]) {
+                            int sy = ((y + dy) % h + h) % h; // wrap: slice rolls
+                            const uint8_t* s = &src[size_t(sy * w + x) * 3];
+                            uint8_t* d = &frame.rgb[i * 3];
+                            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- block corruption: invert / channel-roll / solid-fill / block-copy /
     //      row-shuffle, probability from the block's mean weight
     {

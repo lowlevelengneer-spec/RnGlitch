@@ -122,11 +122,15 @@ std::string GuiServer::statsJson() {
                   "{\"framesIn\":%lld,\"framesOut\":%lld,\"fpsOut\":%.3g,\"buffered\":%.3g,"
                   "\"burst\":%.3g,\"speed\":%.3g,\"latencyMs\":%.3g,"
                   "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,\"chewing\":%s,"
-                  "\"chews\":%lld,\"fpsTarget\":%d,\"demoMode\":%s,\"demoRequested\":%s}",
+                  "\"chews\":%lld,\"fpsTarget\":%d,"
+                  "\"audioOn\":%s,\"audioAvailable\":%s,\"audioLevel\":%.3g,\"audioBeat\":%.3g,"
+                  "\"bpm\":%.3g,\"demoMode\":%s,\"demoRequested\":%s}",
                   (long long)s.framesIn, (long long)s.framesOut, s.fpsOut, s.buffered, s.burst,
                   s.speed, s.latencyMs, (long long)s.uptimeSec, s.started ? "true" : "false",
                   s.nearLive ? "true" : "false", s.chewing ? "true" : "false",
                   (long long)s.chews, s.fpsTarget,
+                  s.audioOn ? "true" : "false", s.audioAvailable ? "true" : "false",
+                  s.audioLevel, s.audioBeat, s.bpm,
                   s.demo ? "true" : "false", s.demoRequested ? "true" : "false");
     return std::string(buf);
 }
@@ -276,6 +280,12 @@ void GuiServer::handleClient(int fd) {
             pipeline_.setDemoMode(!pipeline_.demoMode());
         else if (body.find("demo_on") != std::string::npos) pipeline_.setDemoMode(true);
         else if (body.find("demo_off") != std::string::npos) pipeline_.setDemoMode(false);
+        else if (body.find("toggle_audio") != std::string::npos)
+            pipeline_.setAudioEnabled(!pipeline_.audioEnabled(), "monitor");
+        else if (body.find("audio_on") != std::string::npos)
+            pipeline_.setAudioEnabled(true, "monitor");
+        else if (body.find("audio_off") != std::string::npos)
+            pipeline_.setAudioEnabled(false, "monitor");
         sendResponse(fd, "200 OK", "application/json", "{\"ok\":true}");
     } else if (method == "GET" && path == "/api/stats") {
         sendResponse(fd, "200 OK", "application/json", statsJson());

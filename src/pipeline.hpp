@@ -7,6 +7,7 @@
 #include <mutex>
 
 #include "effects.hpp"
+#include "audio.hpp"
 #include "frame.hpp"
 #include "params.hpp"
 #include "player.hpp"
@@ -19,6 +20,7 @@ struct PipelineOptions {
     int maxFrames = 0; // 0 = unlimited (until input EOF / stop)
     bool realtime = true;
     uint64_t seed = 42;
+    std::string ffmpegBin = "ffmpeg"; // for the audio tap subprocess
 };
 
 struct PipelineStats {
@@ -37,6 +39,11 @@ struct PipelineStats {
     bool nearLive = true;
     bool demoRequested = false; // GUI/CLI asked for the demo feed
     bool demo = false;          // effectively feeding demo frames right now
+    bool audioOn = false;       // audio tap requested and process alive
+    bool audioAvailable = false; // audio samples are actually flowing
+    double audioLevel = 0.0;    // smoothed RMS level, ~0..1
+    double audioBeat = 0.0;     // decaying beat pulse, 0..1
+    double bpm = 0.0;           // estimated tempo (0 = unknown)
 };
 
 // reader thread -> ring buffer -> (per tick) temporal player -> effects ->
@@ -54,6 +61,11 @@ public:
     void triggerChew();
     void setDemoMode(bool enabled);
     bool demoMode() const; // requested demo mode (GUI toggle state)
+    // Starts/stops the audio tap (mode: "monitor" = system output,
+    // "mic" = microphone, otherwise a literal PulseAudio source name).
+    // Safe to call repeatedly and from the GUI thread.
+    void setAudioEnabled(bool enabled, const std::string& mode);
+    bool audioEnabled() const; // audio tap requested via setAudioEnabled
     PipelineStats stats() const;
     bool latestPreviewFrame(Frame& out) const;
     int64_t previewSeq() const; // monotonic counter of published previews (-1 = none yet)
@@ -66,6 +78,8 @@ private:
     RingBuffer ring_;
     TemporalPlayer player_;
     Effects effects_;
+    AudioAnalyzer audio_;
+    std::atomic<bool> audioRequested_{false};
 
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> readerDone_{false};

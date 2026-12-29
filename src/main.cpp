@@ -13,7 +13,7 @@
 
 namespace {
 
-const char* kVersion = "rnglitch 0.4.0";
+const char* kVersion = "rnglitch 0.5.0";
 
 Pipeline* g_pipeline = nullptr;
 void onSignal(int) {
@@ -40,6 +40,7 @@ void printHelp() {
         "  --intensity <0..2>     master glitch strength, default 0.7\n"
         "  --pixelate <int>       mosaic block px, 0=off, default 8\n"
         "  --tear <0..1>          horizontal band tearing, default 0.7\n"
+        "  --vertical-tear <0..1> rare vertical slice tears, default 0.5\n"
         "  --rgb-split <int>      R/B channel shift px, default 3\n"
         "  --noise <0..1>         black/centre weighted noise, default 0.4\n"
         "  --black-boost <0..6>   emphasis exponent for dark pixels, default 2.5\n"
@@ -47,6 +48,9 @@ void printHelp() {
         "  --jerkiness <0..1>     freeze/slow/jump event density, default 0.6\n"
         "  --chew-amplitude <0..1> chew size (segment length x replay passes), default 0.5, 0=off\n"
         "  --chew-frequency <0..1> share of slow phases that auto-chew, default 0.5\n"
+        "  --audio <mode>         listen to PC audio (pulseaudio monitor), beats trigger\n"
+        "                       chews/bursts/vertical tears: monitor (default) | mic | <device>\n"
+        "  --audio-reactivity <0..1> strength of audio reactions, default 0.7\n"
         "  --seed <int>           deterministic RNG seed, default 42\n"
         "  --demo                 synthetic animated input (no camera needed)\n"
         "  --demo-preview         start in GUI demo mode (toggle DEMO off in the GUI to go\n"
@@ -70,8 +74,11 @@ struct Cli {
     int bitrateKbps = 0;
     double buffer = 3.0;
     double intensity = 0.7, tear = 0.7, noise = 0.4, blackBoost = 2.5;
+    double verticalTear = 0.5;
     double centerFocus = 1.2, jerkiness = 0.6;
     double chewAmplitude = 0.5, chewFrequency = 0.5;
+    double audioReactivity = 0.7;
+    std::string audioMode; // empty = off; "monitor" | "mic" | pulse source name
     int pixelate = 8, rgbSplit = 3;
     uint64_t seed = 42;
     bool demo = false, demoPreview = false, gui = true, loopbackRaw = false, fast = false;
@@ -141,12 +148,15 @@ bool parseCli(int argc, char** argv, Cli& cli, std::string& error) {
         }
         else if (key == "intensity") { if (!toDouble(cli.intensity)) return false; }
         else if (key == "tear") { if (!toDouble(cli.tear)) return false; }
+        else if (key == "vertical-tear") { if (!toDouble(cli.verticalTear)) return false; }
         else if (key == "noise") { if (!toDouble(cli.noise)) return false; }
         else if (key == "black-boost") { if (!toDouble(cli.blackBoost)) return false; }
         else if (key == "center-focus") { if (!toDouble(cli.centerFocus)) return false; }
         else if (key == "jerkiness") { if (!toDouble(cli.jerkiness)) return false; }
         else if (key == "chew-amplitude") { if (!toDouble(cli.chewAmplitude)) return false; }
         else if (key == "chew-frequency") { if (!toDouble(cli.chewFrequency)) return false; }
+        else if (key == "audio-reactivity") { if (!toDouble(cli.audioReactivity)) return false; }
+        else if (key == "audio") { if (!needVal()) return false; cli.audioMode = val; }
         else { error = "unknown option --" + key + " (try --help)"; return false; }
     }
     return true;
@@ -238,6 +248,7 @@ int main(int argc, char** argv) {
     params.intensity = cli.intensity;
     params.pixelate = cli.pixelate;
     params.tear = cli.tear;
+    params.verticalTear = cli.verticalTear;
     params.rgbSplit = cli.rgbSplit;
     params.noise = cli.noise;
     params.blackBoost = cli.blackBoost;
@@ -247,6 +258,7 @@ int main(int argc, char** argv) {
     params.chewFrequency = cli.chewFrequency;
     params.fps = cli.fps; // live-tunable from the GUI afterwards
     params.bitrateKbps = cli.bitrateKbps;
+    params.audioReactivity = cli.audioReactivity;
     params.bufferSeconds = cli.buffer;
     params.nearLive = cli.nearLive;
     auto shared = std::make_shared<SharedParams>(params);
@@ -282,11 +294,13 @@ int main(int argc, char** argv) {
     popts.maxFrames = cli.maxFrames;
     popts.seed = cli.seed;
     popts.realtime = cli.fast ? false : !inputIsPlainFile;
+    popts.ffmpegBin = ffmpegBin;
 
     double effBufferSec = cli.nearLive ? 0.25 : cli.buffer;
     size_t ringCap = size_t(effBufferSec * cli.fps) + size_t(2 * cli.fps) + 64;
     Pipeline pipeline(std::move(source), std::move(sink), shared, popts, ringCap);
     g_pipeline = &pipeline;
+    if (!cli.audioMode.empty()) pipeline.setAudioEnabled(true, cli.audioMode);
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
 
