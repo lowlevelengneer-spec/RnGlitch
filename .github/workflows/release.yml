@@ -1,0 +1,121 @@
+name: Release
+
+# Creating a release is one command:
+#   git tag v0.2.0 && git push origin v0.2.0
+# or run this workflow manually (Actions -> Release -> Run workflow)
+# with a tag such as v0.2.0; the tag and the GitHub Release are then
+# created automatically from the selected commit.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. v0.1.0"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark the release as a prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine and validate the release tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          case "$TAG" in
+            *[!A-Za-z0-9._-]*)
+              echo "::error::Invalid release tag: $TAG"
+              exit 1
+              ;;
+            v*.*.*)
+              ;;
+            *)
+              echo "::error::Release tag must look like v0.1.0 (got: $TAG)"
+              exit 1
+              ;;
+          esac
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "Release tag: $TAG"
+
+      - name: Run tests
+        run: make test
+
+      - name: Build and package
+        run: |
+          make clean
+          make CXXFLAGS="-O3 -std=c++17 -Wall -Wextra -pthread -static-libgcc -static-libstdc++"
+
+          STAGE="rnglitch-${VERSION}-linux-x86_64"
+          mkdir -p "dist/$STAGE"
+          install -Dm755 rnglitch "dist/$STAGE/rnglitch"
+          cp README.md LICENSE PKGBUILD "dist/$STAGE/"
+          (cd dist && tar -czf "${STAGE}.tar.gz" "$STAGE")
+          cp "dist/$STAGE/rnglitch" "dist/rnglitch-${VERSION}-linux-x86_64"
+          (cd dist && sha256sum "${STAGE}.tar.gz" "rnglitch-${VERSION}-linux-x86_64" > SHA256SUMS)
+          ls -lh dist
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rnglitch-${{ env.TAG }}-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## RnGlitch $TAG
+
+          Buffered video glitcher for Arch Linux: live camera/file input,
+          temporal jerks and slowdowns from a ring buffer, and glitch effects
+          weighted toward dark pixels in the centre of the frame. Output can
+          be a file or a v4l2loopback virtual webcam for calls, with a web
+          GUI for live control.
+
+          Assets:
+          - rnglitch-${VERSION}-linux-x86_64.tar.gz — binary, README, LICENSE, PKGBUILD
+          - rnglitch-${VERSION}-linux-x86_64 — standalone binary (requires ffmpeg at runtime)
+          - SHA256SUMS — checksums for the assets above
+
+          Quick start (Arch Linux):
+            sudo modprobe v4l2loopback devices=1 video_nr=2 card_label=RnGlitch exclusive_caps=1
+            ./rnglitch --input /dev/video0 --output /dev/video2
+          EOF
+
+          ARGS=(--title "RnGlitch $TAG" --target "${{ github.sha }}" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets."
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* "${ARGS[@]}"
+          fi
