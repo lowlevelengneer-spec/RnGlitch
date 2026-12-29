@@ -27,6 +27,7 @@ struct PipelineStats {
     double buffered = 0.0;   // frames between writer and playhead
     double burst = 0.0;      // current burst envelope 0..1
     double fpsOut = 0.0;
+    int fpsTarget = 30; // configured output frame rate (Params::fps, live)
     double speed = 1.0;      // current playback speed (near-live slow/fast phases)
     double latencyMs = 0.0;  // buffered frames expressed as milliseconds
     int64_t uptimeSec = 0;

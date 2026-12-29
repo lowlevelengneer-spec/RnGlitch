@@ -15,8 +15,8 @@ void Pipeline::stop() {
     if (source_) source_->stop(); // unblocks a pipe read in the reader thread
 }
 
-void Pipeline::triggerBurst() { player_.forceBurst(std::max(1, opts_.fps * 3 / 4)); }
-void Pipeline::triggerFreeze() { player_.forceFreeze(std::max(1, opts_.fps * 2 / 3)); }
+void Pipeline::triggerBurst() { player_.forceBurst(std::max(1, params_->snapshot().fps * 3 / 4)); }
+void Pipeline::triggerFreeze() { player_.forceFreeze(std::max(1, params_->snapshot().fps * 2 / 3)); }
 void Pipeline::triggerChew() { player_.forceChew(); }
 
 void Pipeline::setDemoMode(bool enabled) {
@@ -32,8 +32,9 @@ PipelineStats Pipeline::stats() const {
     s.buffered = player_.bufferedFrames(ring_);
     s.burst = player_.burstEnvelope();
     s.fpsOut = fpsOut_.load();
+    s.fpsTarget = params_->snapshot().fps;
     s.speed = player_.currentSpeed();
-    s.latencyMs = opts_.fps > 0 ? s.buffered * 1000.0 / double(opts_.fps) : 0.0;
+    s.latencyMs = s.fpsTarget > 0 ? s.buffered * 1000.0 / double(s.fpsTarget) : 0.0;
     s.started = player_.started();
     s.chewing = player_.chewing();
     s.chews = player_.chewCount();
@@ -70,7 +71,11 @@ int Pipeline::run() {
         readerDone_ = true;
     });
 
-    const auto tickDur = std::chrono::milliseconds(std::max(1, 1000 / std::max(1, opts_.fps)));
+    // Live output frame rate: Params::fps may change at runtime (GUI/CLI);
+    // pacing, ring sizing and player timing follow it from the next tick.
+    int curFps = std::max(1, params_->snapshot().fps);
+    auto tickDur =
+        std::chrono::milliseconds(std::max(1, 1000 / std::max(1, curFps)));
     auto nextTick = std::chrono::steady_clock::now();
     auto lastOutAt = std::chrono::steady_clock::now();
     bool sinkOk = true;
@@ -88,16 +93,21 @@ int Pipeline::run() {
         ++tick;
 
         Params p = params_->snapshot();
+        if (p.fps != curFps) {
+            curFps = std::max(1, p.fps);
+            tickDur = std::chrono::milliseconds(std::max(1, 1000 / curFps));
+            nextTick = std::chrono::steady_clock::now(); // apply the new rate now
+        }
         // Keep the ring big enough for the (possibly just raised) latency.
         // In near-live mode only a small jitter window is needed; switching
         // back to buffered mode grows the ring on the fly (resize keeps the
         // newest frames and sequence numbers).
         double effBufferSec = p.nearLive ? 0.25 : p.bufferSeconds;
-        size_t wantCap = size_t(effBufferSec * opts_.fps) + size_t(2 * opts_.fps) + 64;
+        size_t wantCap = size_t(effBufferSec * curFps) + size_t(2 * curFps) + 64;
         if (ring_.capacity() < wantCap) ring_.resize(wantCap);
 
         int64_t seq = -1;
-        bool have = player_.next(ring_, p, opts_.fps, readerDone_.load(), seq);
+        bool have = player_.next(ring_, p, curFps, readerDone_.load(), seq);
         if (!have) {
             if (readerDone_.load() && player_.exhausted(ring_, true)) break;
             if (!opts_.realtime) std::this_thread::sleep_for(std::chrono::milliseconds(1));

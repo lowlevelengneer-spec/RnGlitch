@@ -556,6 +556,13 @@ static void testParamsAndFormats() {
     CHECK(p.chewAmplitude == 1.0 && p.chewFrequency == 0.0, "params clamping chew knobs");
     CHECK(paramsToJson(p).find("\"chewAmplitude\":1") != std::string::npos, "params json chewAmplitude output");
     CHECK(paramsToJson(p).find("\"chewFrequency\":0") != std::string::npos, "params json chewFrequency output");
+    applyParamsJson(p, "{\"fps\":45,\"bitrateKbps\":2500}");
+    CHECK(p.fps == 45 && p.bitrateKbps == 2500, "params json fps/bitrate");
+    applyParamsJson(p, "{\"fps\":1000,\"bitrateKbps\":-5}");
+    CHECK(p.fps == 60 && p.bitrateKbps == 0, "params clamping fps/bitrate");
+    applyParamsJson(p, "{\"fps\":1}");
+    CHECK(p.fps == 5, "params fps minimum clamp");
+    CHECK(paramsToJson(p).find("\"fps\":5") != std::string::npos, "params json fps output");
 
     CHECK(isDevicePath("/dev/video0"), "device path detected");
     CHECK(!isDevicePath("/dev/video"), "bare prefix not a device");
@@ -582,6 +589,12 @@ static void testParamsAndFormats() {
 
     SinkOptions ko;
     ko.width = 640; ko.height = 480; ko.fps = 30;
+    ko.bitrateKbps = 2500;
+    auto brArgs = FFmpegSink::buildArgs(SinkKind::File, "out.mp4", ko, "libx264", "");
+    CHECK(hasPair(brArgs, "-b:v", "2500k"), "sink битрейт: -b:v 2500k для libx264");
+    ko.bitrateKbps = 0;
+    auto noBrArgs = FFmpegSink::buildArgs(SinkKind::File, "out.mp4", ko, "libx264", "");
+    CHECK(!hasPair(noBrArgs, "-b:v", "2500k"), "sink битрейт 0 = дефолт энкодера");
     auto loopArgs = FFmpegSink::buildArgs(SinkKind::Loopback, "/dev/video2", ko, "", "v4l2loopback");
     CHECK(hasPair(loopArgs, "-f", "v4l2loopback") && loopArgs.back() == "/dev/video2",
           "ffmpeg loopback output args");
