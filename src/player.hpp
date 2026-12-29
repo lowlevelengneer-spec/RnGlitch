@@ -47,6 +47,10 @@ public:
     // frames and replay it several times (size from Params::chewAmplitude
     // at start time), then let the fast phase resync.
     void forceChew();
+    // Queue a styled chew: replay speed multiplier (>1 = snappier, finishes
+    // sooner) and amplitude scale (0..1 shrink of the segment/passes).
+    // Used by audio beats so the chew fits inside one beat interval.
+    void forceChewStyled(double speedMul, double ampScale);
 
     double burstEnvelope() const; // 1.0 right after a burst, decaying to 0
     double bufferedFrames(const RingBuffer& ring) const; // writer ahead of playhead
@@ -75,7 +79,10 @@ private:
     bool chewQueued_ = false;
     int64_t chewCount_ = 0;
     int chewRepeatsLeft_ = 0;
-    int chewPassTicksLeft_ = 0;
+    double chewPassTicksLeft_ = 0.0; // in frames; decremented by chewSpeed_
+    double chewSpeed_ = 1.0;         // replay speed of the active chew
+    double chewSpeedPending_ = 1.25; // style for the next queued chew
+    double chewAmpScalePending_ = 1.0;
     int chewSegmentLen_ = 0;
     int64_t chewStartSeq_ = 0;
 };

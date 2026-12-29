@@ -108,9 +108,10 @@ int Pipeline::run() {
     Frame frame;
     int64_t tick = 0;
     int64_t outCount = 0;
-    // Audio-reactive state: last seen beat + reaction cooldowns (in ticks).
+    // Audio-reactive state: last seen beat + the per-beat reaction budget
+    // (max 1 temporal jerk per beat, gated by the tempo estimate).
     uint64_t lastBeatSeq = 0;
-    int chewCooldown = 0, burstCooldown = 0, tearCooldown = 0;
+    BeatReactor beatReactor;
 
     while (!stopRequested_.load()) {
         if (opts_.realtime) {
@@ -137,6 +138,9 @@ int Pipeline::run() {
 
         // --- audio reactions: beats make the video chew / burst / tear,
         //     sustained loudness ("drama") pushes the spatial glitch harder.
+        //     Budget: at most ONE temporal jerk per beat (BeatReactor gates
+        //     by the tempo estimate and by whether a chew is still playing),
+        //     beat chews are styled fast/short so they finish within the beat.
         AudioAnalyzer::Snapshot audioSnap;
         bool audioLive = false;
         if (audioRequested_.load()) {
@@ -144,25 +148,17 @@ int Pipeline::run() {
             audioLive = audioSnap.available;
             if (audioSnap.beatSeq != lastBeatSeq) {
                 lastBeatSeq = audioSnap.beatSeq;
-                const double react = p.audioReactivity;
-                const double eff = audioSnap.lastBeatStrength * react;
-                if (react > 0.01 && eff > 0.25 && chewCooldown <= 0 && p.nearLive &&
-                    p.chewAmplitude > 0.001 && !player_.chewing()) {
-                    player_.forceChew(); // on the beat: chew!
-                    chewCooldown = std::max(2, int(curFps * 0.8));
-                } else if (react > 0.01 && eff > 0.12 && burstCooldown <= 0) {
-                    player_.forceBurst(std::max(2, curFps / 3));
-                    burstCooldown = std::max(2, int(curFps * 0.6));
+                auto actions = beatReactor.onBeat(audioSnap.lastBeatStrength, p.audioReactivity,
+                                                  audioSnap.bpm, player_.chewing(),
+                                                  double(tick) / double(std::max(1, curFps)));
+                if (actions.chew && p.nearLive && p.chewAmplitude > 0.001) {
+                    player_.forceChewStyled(1.5, 0.55); // fast & short: fits the beat
+                } else if (actions.burst) {
+                    player_.forceBurst(std::max(2, curFps / 4));
                 }
-                if (react > 0.01 && eff > 0.35 && tearCooldown <= 0) {
-                    effects_.triggerVerticalTear();
-                    tearCooldown = std::max(2, int(curFps * 1.5));
-                }
+                if (actions.tear) effects_.triggerVerticalTear();
             }
         }
-        if (chewCooldown > 0) --chewCooldown;
-        if (burstCooldown > 0) --burstCooldown;
-        if (tearCooldown > 0) --tearCooldown;
 
         int64_t seq = -1;
         bool have = player_.next(ring_, p, curFps, readerDone_.load(), seq);
