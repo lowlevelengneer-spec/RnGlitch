@@ -13,7 +13,7 @@
 
 namespace {
 
-const char* kVersion = "rnglitch 0.5.1";
+const char* kVersion = "rnglitch 0.5.2";
 
 Pipeline* g_pipeline = nullptr;
 void onSignal(int) {
