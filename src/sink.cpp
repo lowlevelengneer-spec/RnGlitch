@@ -183,13 +183,19 @@ std::vector<std::string> FFmpegSink::buildArgs(SinkKind kind, const std::string&
                                      "-r", std::to_string(opts.fps), "-i", "pipe:0"};
     auto addEncoder = [&]() {
         args.insert(args.end(), {"-an", "-c:v", encoder});
+        const std::string br = opts.bitrateKbps > 0 ? std::to_string(opts.bitrateKbps) + "k" : "";
         if (encoder == "libx264") {
             args.insert(args.end(), {"-preset", "veryfast", "-tune", "zerolatency",
                                      "-pix_fmt", "yuv420p"});
+            if (!br.empty()) args.insert(args.end(), {"-b:v", br});
         } else if (encoder == "libvpx-vp9") {
-            args.insert(args.end(), {"-b:v", "0", "-pix_fmt", "yuv420p"});
+            // -b:v 0 = CRF (quality) mode; a positive bitrate switches to ABR.
+            args.insert(args.end(), {"-b:v", br.empty() ? "0" : br, "-pix_fmt", "yuv420p"});
         } else { // mpeg4 and friends
-            args.insert(args.end(), {"-q:v", "3", "-pix_fmt", "yuv420p"});
+            if (!br.empty())
+                args.insert(args.end(), {"-b:v", br, "-pix_fmt", "yuv420p"});
+            else
+                args.insert(args.end(), {"-q:v", "3", "-pix_fmt", "yuv420p"});
         }
     };
     if (kind == SinkKind::Loopback) {

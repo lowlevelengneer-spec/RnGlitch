@@ -122,11 +122,11 @@ std::string GuiServer::statsJson() {
                   "{\"framesIn\":%lld,\"framesOut\":%lld,\"fpsOut\":%.3g,\"buffered\":%.3g,"
                   "\"burst\":%.3g,\"speed\":%.3g,\"latencyMs\":%.3g,"
                   "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,\"chewing\":%s,"
-                  "\"chews\":%lld,\"demoMode\":%s,\"demoRequested\":%s}",
+                  "\"chews\":%lld,\"fpsTarget\":%d,\"demoMode\":%s,\"demoRequested\":%s}",
                   (long long)s.framesIn, (long long)s.framesOut, s.fpsOut, s.buffered, s.burst,
                   s.speed, s.latencyMs, (long long)s.uptimeSec, s.started ? "true" : "false",
                   s.nearLive ? "true" : "false", s.chewing ? "true" : "false",
-                  (long long)s.chews,
+                  (long long)s.chews, s.fpsTarget,
                   s.demo ? "true" : "false", s.demoRequested ? "true" : "false");
     return std::string(buf);
 }

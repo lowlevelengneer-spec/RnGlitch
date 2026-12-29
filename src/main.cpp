@@ -13,7 +13,7 @@
 
 namespace {
 
-const char* kVersion = "rnglitch 0.3.0";
+const char* kVersion = "rnglitch 0.4.0";
 
 Pipeline* g_pipeline = nullptr;
 void onSignal(int) {
@@ -31,7 +31,8 @@ void printHelp() {
         "  --output <path|url>    default /dev/video2 (use \"none\" for preview-only)\n"
         "  --width <int>          default 640\n"
         "  --height <int>         default 480\n"
-        "  --fps <int>            default 30\n"
+        "  --fps <int>            output frame rate 5..60, default 30 (also live-adjustable in the GUI)\n"
+        "  --bitrate <kbit/s>     output encoder bitrate for file/URL sinks, 0=auto (default), e.g. 2500\n"
         "  --buffer <seconds>     buffered-mode latency, default 3 (implies --buffered when > 0.25)\n"
         "  --near-live            no-latency live edge (~0.1s): motion breaks into alternating\n"
         "                       slow/fast phases (default for camera/demo/URL inputs)\n"
@@ -66,6 +67,7 @@ struct Cli {
     std::string input = "/dev/video0";
     std::string output = "/dev/video2";
     int width = 640, height = 480, fps = 30;
+    int bitrateKbps = 0;
     double buffer = 3.0;
     double intensity = 0.7, tear = 0.7, noise = 0.4, blackBoost = 2.5;
     double centerFocus = 1.2, jerkiness = 0.6;
@@ -128,6 +130,7 @@ bool parseCli(int argc, char** argv, Cli& cli, std::string& error) {
         else if (key == "width") { if (!toInt(cli.width)) return false; }
         else if (key == "height") { if (!toInt(cli.height)) return false; }
         else if (key == "fps") { if (!toInt(cli.fps)) return false; }
+        else if (key == "bitrate") { if (!toInt(cli.bitrateKbps)) return false; }
         else if (key == "pixelate") { if (!toInt(cli.pixelate)) return false; }
         else if (key == "rgb-split") { if (!toInt(cli.rgbSplit)) return false; }
         else if (key == "seed") { int s = 0; if (!toInt(s)) return false; cli.seed = uint64_t(s); }
@@ -242,6 +245,8 @@ int main(int argc, char** argv) {
     params.jerkiness = cli.jerkiness;
     params.chewAmplitude = cli.chewAmplitude;
     params.chewFrequency = cli.chewFrequency;
+    params.fps = cli.fps; // live-tunable from the GUI afterwards
+    params.bitrateKbps = cli.bitrateKbps;
     params.bufferSeconds = cli.buffer;
     params.nearLive = cli.nearLive;
     auto shared = std::make_shared<SharedParams>(params);
@@ -262,6 +267,7 @@ int main(int argc, char** argv) {
 
     SinkOptions sinkOpts;
     sinkOpts.width = cli.width; sinkOpts.height = cli.height; sinkOpts.fps = cli.fps;
+    sinkOpts.bitrateKbps = cli.bitrateKbps;
     sinkOpts.ffmpegBin = ffmpegBin;
     sinkOpts.encoder = cli.encoder;
     sinkOpts.rawDevice = cli.loopbackRaw;

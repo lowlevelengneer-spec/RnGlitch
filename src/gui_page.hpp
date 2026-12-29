@@ -245,9 +245,10 @@ details.howto b{color:var(--txt)}
       <div class="ptitle">Глитч-эффекты</div>
       <div id="groupFx"></div>
 
-      <div class="ptitle">Движение и зажёвывание</div>
+      <div class="ptitle">Движение, зажёвывание и вывод</div>
       <div id="groupMotion"></div>
       <div class="groupnote" id="chewNote">Зажёвывание работает только в режиме NEAR-LIVE: видео откатывается на короткий старый отрезок и показывает его несколько раз подряд.</div>
+      <div class="groupnote"><b style="color:var(--txt)">FPS</b> применяется сразу, но выше темпа источника картинку не ускорит: потолок задаёт камера/демо. <b style="color:var(--txt)">Битрейт</b> — для выходного энкодера (запись в файл / URL-стрим; для виртуальной камеры не используется), применяется при запуске процесса; браузер запоминает значение и подставит при следующем старте.</div>
 
       <div class="ptitle">Разовые события</div>
       <div class="btns">
@@ -316,10 +317,13 @@ const DEFS=[
  ["jerkiness","Рывки и замедления (плотность)",0,1,0.05,"groupMotion",2],
  ["chewAmplitude","Амплитуда зажёвывания (размер отката)",0,1,0.05,"groupMotion",2],
  ["chewFrequency","Частота зажёвывания (как часто)",0,1,0.05,"groupMotion",2],
- ["bufferSeconds","Буфер, сек (только в режиме БУФЕР)",0,6,0.1,"groupMotion",1]
+ ["bufferSeconds","Буфер, сек (только в режиме БУФЕР)",0,6,0.1,"groupMotion",1],
+ ["fps","FPS вывода (темп обработки)",5,60,1,"groupMotion",0],
+ ["bitrateKbps","Битрейт вывода, кбит/с (0 = авто)",0,20000,100,"groupMotion",0]
 ];
 const DEFAULTS={enabled:true,nearLive:true,intensity:0.7,pixelate:8,tear:0.7,rgbSplit:3,noise:0.4,
-  blackBoost:2.5,centerFocus:1.2,jerkiness:0.6,chewAmplitude:0.5,chewFrequency:0.5,bufferSeconds:3};
+  blackBoost:2.5,centerFocus:1.2,jerkiness:0.6,chewAmplitude:0.5,chewFrequency:0.5,bufferSeconds:3,
+  fps:30,bitrateKbps:0};
 const PRESETS={
   clean:{label:"Чистый сигнал",vals:{intensity:0,pixelate:0,tear:0,rgbSplit:0,noise:0,blackBoost:0,centerFocus:0,jerkiness:0,chewAmplitude:0.5,chewFrequency:0.5}},
   soft:{label:"Лёгкий глитч",vals:{intensity:0.35,pixelate:4,tear:0.25,rgbSplit:1,noise:0.15,blackBoost:2,centerFocus:1,jerkiness:0.3,chewAmplitude:0.35,chewFrequency:0.3}},
@@ -357,6 +361,9 @@ function collect(){
 function send(){
   fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(collect())}).catch(()=>{});
+  // Битрейт применится только при старте процесса — запомним его в браузере
+  // и подставим обратно при следующей загрузке страницы (см. load()).
+  try{localStorage.setItem('rg_bitrate',String(inputs.bitrateKbps.value));}catch(e){}
 }
 function syncMode(){
   const nl=nearLiveEl.checked;
@@ -414,6 +421,12 @@ async function load(){
     if(p.nearLive!==undefined)nearLiveEl.checked=!!p.nearLive;
     for(const k in inputs)if(p[k]!==undefined)inputs[k].value=p[k];
     labels();fillAll();syncMode();
+    try{
+      const saved=localStorage.getItem('rg_bitrate');
+      if(saved!==null&&parseFloat(saved)!==parseFloat(inputs.bitrateKbps.value)){
+        inputs.bitrateKbps.value=saved;labels();fill(inputs.bitrateKbps);send();
+      }
+    }catch(e){}
   }catch(e){/* stats poller покажет проблему связи */}
 }
 async function action(a){
@@ -453,7 +466,7 @@ window.addEventListener('keydown',e=>{
 // Превью — настоящий MJPEG-стрим: браузер сам обновляет <img> по мере прихода кадров.
 function paintStats(s){
   $('connPill').className='pill ok';$('connTxt').textContent='связь с сервером';
-  $('stFps').innerHTML=s.fpsOut.toFixed(1)+' <small>fps</small>';
+  $('stFps').innerHTML=s.fpsOut.toFixed(1)+' <small>/ '+s.fpsTarget+' fps</small>';
   const lat=Math.round(s.latencyMs);
   $('stLat').innerHTML=lat+' <small>ms</small>';
   $('tileLat').className='tile'+(lat>350?' warn':'')+(lat>1200?' bad':'');

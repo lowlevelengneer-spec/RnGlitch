@@ -13,6 +13,7 @@ struct SinkOptions {
     int width = 640;
     int height = 480;
     int fps = 30;
+    int bitrateKbps = 0; // >0: encode with -b:v <n>k instead of encoder default quality
     std::string ffmpegBin = "ffmpeg";
     std::string encoder = "auto"; // auto|libx264|mpeg4|libvpx-vp9
     bool rawDevice = false;       // write YUYV straight to the device instead of ffmpeg
