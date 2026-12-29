@@ -38,7 +38,7 @@ bool TemporalPlayer::next(const RingBuffer& ring, const Params& params, int fps,
         const double maxLag = targetLag + std::max(4.0, double(fps) * 0.75);
         if (chewQueued_) {
             chewQueued_ = false;
-            startChewLocked(ring, fps);
+            startChewLocked(ring, params, fps);
         }
         double lag = double(avail) - playhead_;
         if (!sourceEof && lag > maxLag && chewRepeatsLeft_ <= 0) {
@@ -79,12 +79,16 @@ bool TemporalPlayer::next(const RingBuffer& ring, const Params& params, int fps,
                 const bool fast = nextPhaseFast_;
                 nextPhaseFast_ = !nextPhaseFast_;
                 if (!fast) {
+                    // chewFrequency 0..1 -> 0..45% of slow phases are chews;
+                    // the rest split between brief freezes and slow motion.
+                    const int chewShare = int(params.chewFrequency * 45.0);
+                    const int freezeShare = std::max(0, 15 - chewShare / 3);
                     const int kind = rng_.nextInt(100);
-                    if (kind < 15) { // brief freeze
+                    if (kind < freezeShare) { // brief freeze
                         eventSpeed_ = 0.0;
                         eventTicksLeft_ =
                             std::max(2, int(fps * (0.12 + rng_.nextFloat() * 0.25)));
-                    } else if (kind < 30) { // chew: replay a short old segment 2-3 times
+                    } else if (kind < freezeShare + chewShare) { // chew
                         chewQueued_ = true; // starts next tick at the then-current playhead
                         eventSpeed_ = 1.0;
                         eventTicksLeft_ = 0;
@@ -180,24 +184,35 @@ void TemporalPlayer::forceChew() {
     chewQueued_ = true;
 }
 
-bool TemporalPlayer::startChewLocked(const RingBuffer& ring, int fps) {
+bool TemporalPlayer::startChewLocked(const RingBuffer& ring, const Params& params, int fps) {
     // Segment ends at the last emitted frame; it must still be in the ring.
+    // Amplitude 0..1 scales everything about the chew:
+    //   segment length  ~ (0.10–0.24s) * (0.4 + 2.2*A), clamped to [2, 0.6s]
+    //   replay passes   1 + A*3 (± random), clamped to [1, 4]
+    //   total duration  capped at fps * (0.35 + 0.9*A) ticks
+    // At the default A=0.5 that is a ~0.15–0.36s segment shown 2–3 times
+    // (total <= ~0.8s); A=1 chews up to ~1.25s of old frames 4 times.
+    const double amp = params.chewAmplitude;
+    if (amp <= 0.001 || fps <= 0) return false;
     const int64_t oldest = ring.oldestSeq();
     const int64_t endSeq = int64_t(std::floor(playhead_)) - 1;
-    if (endSeq < oldest || fps <= 0) return false;
-    int len = std::clamp(int(fps * (0.12 + rng_.nextFloat() * 0.20)), 3, 10);
+    if (endSeq < oldest) return false;
+    const double lenSec = (0.10 + rng_.nextFloat() * 0.14) * (0.4 + 2.2 * amp);
+    int len = std::clamp(int(fps * lenSec), 2, std::max(2, int(fps * 0.6)));
     len = std::min(len, int(endSeq - oldest + 1));
     if (len < 2) return false;
-    int passes = rng_.nextFloat() < 0.5 ? 2 : 3;
+    int passes = std::clamp(1 + int(amp * 3.0 + rng_.nextFloat() * 0.9), 1, 4);
     // Cap the total chew duration so the lag accumulated while replaying
-    // stays within roughly the hard-resync budget (fast phase cleans up).
-    const int maxTicks = std::max(6, int(fps * 0.7));
-    while (passes > 2 && passes * len > maxTicks) --passes;
+    // stays bounded (an active chew is exempt from the hard resync, and
+    // the fast phase that follows cleans up whatever lag remains).
+    const int maxTicks = std::max(4, int(fps * (0.35 + 0.9 * amp)));
+    while (passes > 1 && passes * len > maxTicks) --passes;
     if (passes * len > maxTicks) len = std::max(2, maxTicks / passes);
     chewSegmentLen_ = len;
     chewStartSeq_ = endSeq - len + 1;
     chewRepeatsLeft_ = passes;
     chewPassTicksLeft_ = len;
+    ++chewCount_;
     playhead_ = double(chewStartSeq_);
     eventTicksLeft_ = 0;
     nextPhaseFast_ = true; // after the chew, catch up to the live edge
@@ -207,6 +222,11 @@ bool TemporalPlayer::startChewLocked(const RingBuffer& ring, int fps) {
 bool TemporalPlayer::chewing() const {
     std::lock_guard<std::mutex> lk(mutex_);
     return chewRepeatsLeft_ > 0;
+}
+
+int64_t TemporalPlayer::chewCount() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return chewCount_;
 }
 
 double TemporalPlayer::burstEnvelope() const {

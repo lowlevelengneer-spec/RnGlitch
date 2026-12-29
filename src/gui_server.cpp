@@ -12,147 +12,13 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "gui_page.hpp"
 #include "jpeg.hpp"
 #include "png.hpp"
 
 namespace {
 
-const char* kIndexHtml = R"HTML(<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RnGlitch</title>
-<style>
-:root{--bg:#0b0b10;--panel:#14141c;--line:#2a2a3a;--txt:#c8ffd4;--mag:#ff2e88;--cyn:#2ee6ff;--dim:#7a8a80}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 ui-monospace,Menlo,Consolas,monospace}
-header{padding:14px 18px;border-bottom:1px solid var(--line)}
-h1{margin:0;font-size:22px;letter-spacing:3px;text-shadow:2px 0 var(--mag),-2px 0 var(--cyn)}
-.sub{color:var(--dim);font-size:12px;margin-top:4px}
-main{display:grid;grid-template-columns:320px 1fr;gap:16px;padding:16px 18px;align-items:start}
-@media(max-width:900px){main{grid-template-columns:1fr}}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-.ctrl{margin:0 0 14px}
-.ctrl label{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:1px}
-.ctrl label b{color:var(--txt)}
-input[type=range]{width:100%;accent-color:var(--mag)}
-.btns{display:flex;gap:10px;margin:14px 0}
-button{flex:1;padding:12px;border:1px solid var(--line);border-radius:8px;background:#1c1c28;color:var(--txt);
- font:inherit;font-weight:bold;cursor:pointer;letter-spacing:1px}
-button:active{transform:translateY(1px)}
-#burstBtn{border-color:var(--mag);color:#ffb3d1}
-#freezeBtn{border-color:var(--cyn);color:#b3f2ff}
-#chewBtn{border-color:#ffb347;color:#ffd9a8}
-#demoBtn{border-color:var(--cyn);color:#b3f2ff}
-#demoBtn.on{background:var(--cyn);color:#06202a}
-input[type=range]:disabled{opacity:.35}
-.onoff{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
-.onoff input{width:20px;height:20px;accent-color:var(--mag)}
-#previewWrap{padding:8px}
-#preview{width:100%;max-height:62vh;object-fit:contain;background:#000;border-radius:6px;display:block}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12px;color:var(--dim)}
-.chip b{color:var(--txt)}
-.hint{color:var(--dim);font-size:12px;margin-top:12px}
-kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn)}
-</style></head><body>
-<header><h1>RnGlitch</h1>
-<div class="sub">near-live glitch machine &middot; чёрное &times; центр &middot; v4l2loopback для звонков &middot; DEMO для настройки без камеры</div></header>
-<main>
-<section class="panel">
-  <div class="onoff"><span>ЭФФЕКТЫ ВКЛЮЧЕНЫ</span><input type="checkbox" id="enabled"></div>
-  <div class="onoff"><span>NEAR-LIVE (без задержки)</span><input type="checkbox" id="nearLive"></div>
-  <div id="sliders"></div>
-  <div class="btns">
-    <button id="burstBtn">BURST</button>
-    <button id="freezeBtn">FREEZE</button>
-    <button id="chewBtn">CHEW</button>
-    <button id="demoBtn">DEMO: OFF</button>
-  </div>
-  <div class="hint"><b>DEMO</b> — синтетическая сцена вместо камеры: настройте эффекты и
-  «рваное» движение здесь, затем выключите DEMO, чтобы вернуться к камере тем же пресетом.<br>
-  <b>NEAR-LIVE</b> — задержка ~0.1 сек: картинка почти в реальном времени, а движение
-  ломается чередованием замедления и ускорения (slow &rarr; fast с ре-синхронизацией к живому краю).
-  Иногда видео ещё и «зажёвывает»: откатывается на пару старых кадров и показывает их 2–3 раза.
-  Кнопка CHEW запускает то же самое вручную.
-  Выключите NEAR-LIVE — заработает старый буфер на <b>bufferSeconds</b> секунд с прыжками по записи.</div>
-</section>
-<section class="panel" id="previewWrap">
-  <img id="preview" alt="preview" src="/stream.mjpg">
-  <div class="chips">
-    <span class="chip">in <b id="stIn">0</b></span>
-    <span class="chip">out <b id="stOut">0</b></span>
-    <span class="chip">fps <b id="stFps">0</b></span>
-    <span class="chip">buffered <b id="stBuf">0</b> f</span>
-    <span class="chip">latency <b id="stLat">0</b> ms</span>
-    <span class="chip">speed <b id="stSpeed">1.00x</b></span>
-    <span class="chip">source <b id="stSrc">live</b></span>
-    <span class="chip">burst <b id="stBurst">0.00</b></span>
-    <span class="chip">uptime <b id="stUp">0</b>s</span>
-  </div>
-  <div class="hint">Превью — realtime MJPEG-стрим с сервера (каждый обработанный кадр, как на виртуальной камере). В звонке собеседник видит тот же обработанный поток.</div>
-</section>
-</main>
-<script>
-const DEFS=[
- ["intensity","Сила глитча (master)",0,2,0.05],
- ["pixelate","Пикселизация (блок px, 0=выкл)",0,32,1],
- ["tear","Разрывы полос",0,1,0.05],
- ["rgbSplit","RGB-сплит (px)",0,24,1],
- ["noise","Шум (по чёрному в центре)",0,1,0.05],
- ["blackBoost","Упор по чёрным пикселям (^)",0,5,0.1],
- ["centerFocus","Фокус на центр кадра",0,3,0.1],
- ["jerkiness","Рывки/замедления (время)",0,1,0.05],
- ["bufferSeconds","Буфер, сек (при выкл. NEAR-LIVE)",0,6,0.1]
-];
-const sliders=document.getElementById('sliders'), inputs={};
-for(const [key,label,min,max,step] of DEFS){
-  const d=document.createElement('div');d.className='ctrl';
-  d.innerHTML='<label><span>'+label+'</span><b id="v_'+key+'"></b></label>'+
-    '<input type="range" id="in_'+key+'" min="'+min+'" max="'+max+'" step="'+step+'">';
-  sliders.appendChild(d); inputs[key]=d.querySelector('input');
-}
-let timer=null;
-const nearLiveEl=document.getElementById('nearLive');
-function collect(){const o={enabled:document.getElementById('enabled').checked,
-  nearLive:nearLiveEl.checked};
-  for(const k in inputs)o[k]=parseFloat(inputs[k].value);return o;}
-function syncNearLive(){inputs.bufferSeconds.disabled=nearLiveEl.checked;}
-function send(){fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify(collect())}).catch(()=>{});}
-function labels(){for(const k in inputs)document.getElementById('v_'+k).textContent=inputs[k].value;}
-for(const k in inputs)inputs[k].addEventListener('input',()=>{labels();
-  clearTimeout(timer);timer=setTimeout(send,120);});
-document.getElementById('enabled').addEventListener('change',send);
-nearLiveEl.addEventListener('change',()=>{syncNearLive();send();});
-async function load(){try{const p=await(await fetch('/api/params')).json();
-  document.getElementById('enabled').checked=!!p.enabled;
-  if(p.nearLive!==undefined)nearLiveEl.checked=!!p.nearLive;
-  for(const k in inputs)if(p[k]!==undefined)inputs[k].value=p[k];labels();syncNearLive();}catch(e){}}
-async function action(a){await fetch('/api/action',{method:'POST',
-  headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}).catch(()=>{});}
-document.getElementById('burstBtn').onclick=()=>action('burst');
-document.getElementById('freezeBtn').onclick=()=>action('freeze');
-document.getElementById('chewBtn').onclick=()=>action('chew');
-document.getElementById('demoBtn').onclick=async()=>{
-  await action('toggle_demo');
-  setTimeout(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},250);
-};
-// Превью — настоящий MJPEG-стрим: браузер сам обновляет <img> по мере
-// прихода кадров (см. src="/stream.mjpg"), JS-поллинг больше не нужен.
-function paintStats(s){
-  stIn.textContent=s.framesIn;stOut.textContent=s.framesOut;
-  stFps.textContent=s.fpsOut.toFixed(1);stBuf.textContent=Math.round(s.buffered);
-  stLat.textContent=Math.round(s.latencyMs);
-  stSpeed.textContent=(s.speed||1).toFixed(2)+'x'+(s.chewing?' chew':'');
-  stSrc.textContent=s.demoMode?'demo':(s.demoRequested?'live?':'live');
-  const db=document.getElementById('demoBtn');
-  db.textContent=s.demoRequested?'DEMO: ON':'DEMO: OFF';
-  db.classList.toggle('on',!!s.demoRequested);
-  stBurst.textContent=s.burst.toFixed(2);stUp.textContent=s.uptimeSec;}
-setInterval(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},500);
-load();
-</script></body></html>
-)HTML";
+
 
 bool sendAllBytes(int fd, const uint8_t* data, size_t len) {
     size_t sent = 0;
@@ -256,10 +122,11 @@ std::string GuiServer::statsJson() {
                   "{\"framesIn\":%lld,\"framesOut\":%lld,\"fpsOut\":%.3g,\"buffered\":%.3g,"
                   "\"burst\":%.3g,\"speed\":%.3g,\"latencyMs\":%.3g,"
                   "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,\"chewing\":%s,"
-                  "\"demoMode\":%s,\"demoRequested\":%s}",
+                  "\"chews\":%lld,\"demoMode\":%s,\"demoRequested\":%s}",
                   (long long)s.framesIn, (long long)s.framesOut, s.fpsOut, s.buffered, s.burst,
                   s.speed, s.latencyMs, (long long)s.uptimeSec, s.started ? "true" : "false",
                   s.nearLive ? "true" : "false", s.chewing ? "true" : "false",
+                  (long long)s.chews,
                   s.demo ? "true" : "false", s.demoRequested ? "true" : "false");
     return std::string(buf);
 }
@@ -393,7 +260,7 @@ void GuiServer::handleClient(int fd) {
     std::string path = rawPath.substr(0, rawPath.find('?'));
 
     if (method == "GET" && (path == "/" || path == "/index.html")) {
-        sendResponse(fd, "200 OK", "text/html; charset=utf-8", kIndexHtml);
+        sendResponse(fd, "200 OK", "text/html; charset=utf-8", kGuiIndexHtml);
     } else if (method == "GET" && path == "/healthz") {
         sendResponse(fd, "200 OK", "text/plain", "ok\n");
     } else if (method == "GET" && path == "/api/params") {

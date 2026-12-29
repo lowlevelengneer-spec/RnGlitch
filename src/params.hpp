@@ -19,6 +19,11 @@ struct Params {
     double blackBoost = 2.5;    // darkness emphasis exponent, 0..6 (0 = flat)
     double centerFocus = 1.2;   // radial centre emphasis, 0..4 (0 = flat)
     double jerkiness = 0.6;     // temporal events (freeze/slow/jump), 0..1
+    double chewAmplitude = 0.5; // chew size: segment length, replay passes and total
+                                // duration scale with it, 0..1 (0 = chewing off)
+    double chewFrequency = 0.5; // share of slow phases that become automatic
+                                // chews, 0..1 (0 = never; manual CHEW still works
+                                // unless the amplitude is 0)
     double bufferSeconds = 3.0; // buffered-mode latency, 0..8 (ignored in near-live mode)
     bool nearLive = true;       // stay at the live edge (~3 frames), broken motion via
                                 // alternating slow/fast phases with resync; no 3s delay
@@ -34,19 +39,22 @@ inline Params clampParams(Params p) {
     p.blackBoost = std::min(6.0, std::max(0.0, p.blackBoost));
     p.centerFocus = std::min(4.0, std::max(0.0, p.centerFocus));
     p.jerkiness = std::min(1.0, std::max(0.0, p.jerkiness));
+    p.chewAmplitude = std::min(1.0, std::max(0.0, p.chewAmplitude));
+    p.chewFrequency = std::min(1.0, std::max(0.0, p.chewFrequency));
     p.bufferSeconds = std::min(8.0, std::max(0.0, p.bufferSeconds));
     return p;
 }
 
 inline std::string paramsToJson(const Params& p) {
-    char buf[896];
+    char buf[1152];
     std::snprintf(buf, sizeof(buf),
                   "{\"enabled\":%s,\"intensity\":%.4g,\"pixelate\":%d,\"tear\":%.4g,"
                   "\"rgbSplit\":%d,\"noise\":%.4g,\"blackBoost\":%.4g,\"centerFocus\":%.4g,"
-                  "\"jerkiness\":%.4g,\"bufferSeconds\":%.4g,\"nearLive\":%s}",
+                  "\"jerkiness\":%.4g,\"chewAmplitude\":%.4g,\"chewFrequency\":%.4g,"
+                  "\"bufferSeconds\":%.4g,\"nearLive\":%s}",
                   p.enabled ? "true" : "false", p.intensity, p.pixelate, p.tear, p.rgbSplit,
-                  p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.bufferSeconds,
-                  p.nearLive ? "true" : "false");
+                  p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.chewAmplitude,
+                  p.chewFrequency, p.bufferSeconds, p.nearLive ? "true" : "false");
     return std::string(buf);
 }
 
@@ -96,6 +104,8 @@ inline void applyParamsJson(Params& p, const std::string& body) {
     if (detail::jsonGetDouble(body, "blackBoost", v)) p.blackBoost = v;
     if (detail::jsonGetDouble(body, "centerFocus", v)) p.centerFocus = v;
     if (detail::jsonGetDouble(body, "jerkiness", v)) p.jerkiness = v;
+    if (detail::jsonGetDouble(body, "chewAmplitude", v)) p.chewAmplitude = v;
+    if (detail::jsonGetDouble(body, "chewFrequency", v)) p.chewFrequency = v;
     if (detail::jsonGetDouble(body, "bufferSeconds", v)) p.bufferSeconds = v;
     if (detail::jsonGetBool(body, "nearLive", b)) p.nearLive = b;
     p = clampParams(p);

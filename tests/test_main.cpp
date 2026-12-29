@@ -264,6 +264,58 @@ static void testPlayer() {
         CHECK(nonConsecutiveRepeat, "chew shows the same old frames again (multiple passes)");
         CHECK(!player.chewing(), "chew finishes and releases playback");
     }
+    { // chew amplitude & frequency knobs
+        auto runForced = [](double amp) {
+            Params cp;
+            cp.nearLive = true;
+            cp.jerkiness = 0.0; // no random phases: only the forced chew
+            cp.chewAmplitude = amp;
+            RingBuffer ring(4000);
+            int pushed = 0;
+            for (int i = 0; i < 150; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            TemporalPlayer player(99);
+            int64_t seq = -1;
+            player.next(ring, cp, 30, false, seq);
+            player.forceChew();
+            int chewTicks = 0;
+            int64_t prev = seq;
+            int backwards = 0;
+            for (int i = 0; i < 250; ++i) {
+                ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+                if (!player.next(ring, cp, 30, false, seq)) continue;
+                if (player.chewing()) ++chewTicks;
+                if (seq < prev) ++backwards;
+                prev = seq;
+            }
+            return std::pair<int, int>(chewTicks, backwards);
+        };
+        auto small = runForced(0.15);
+        auto big = runForced(1.0);
+        auto off = runForced(0.0);
+        CHECK(off.first == 0 && off.second == 0, "chewAmplitude=0 disables chewing");
+        CHECK(big.first > small.first, "bigger chewAmplitude chews longer");
+        CHECK(big.second >= small.second, "bigger chewAmplitude jumps back at least as much");
+
+        auto runAuto = [](double freq) {
+            Params cp;
+            cp.nearLive = true;
+            cp.jerkiness = 1.0;
+            cp.chewAmplitude = 0.8;
+            cp.chewFrequency = freq;
+            RingBuffer ring(8000);
+            int pushed = 0;
+            for (int i = 0; i < 150; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            TemporalPlayer player(1234);
+            int64_t seq = -1;
+            for (int i = 0; i < 3000; ++i) {
+                ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+                player.next(ring, cp, 30, false, seq);
+            }
+            return player.chewCount();
+        };
+        CHECK(runAuto(0.0) == 0, "chewFrequency=0: no automatic chews");
+        CHECK(runAuto(1.0) > 0, "chewFrequency=1: automatic chews happen");
+    }
 }
 
 static Params glitchyParams() {
@@ -498,6 +550,12 @@ static void testParamsAndFormats() {
           "params clamping (buffer may be 0 in near-live mode)");
     CHECK(paramsToJson(p).find("\"intensity\":2") != std::string::npos, "params json output");
     CHECK(paramsToJson(p).find("\"nearLive\":false") != std::string::npos, "params json nearLive");
+    applyParamsJson(p, "{\"chewAmplitude\":0.8,\"chewFrequency\":0.25}");
+    CHECK(p.chewAmplitude == 0.8 && p.chewFrequency == 0.25, "params json chew knobs");
+    applyParamsJson(p, "{\"chewAmplitude\":7,\"chewFrequency\":-2}");
+    CHECK(p.chewAmplitude == 1.0 && p.chewFrequency == 0.0, "params clamping chew knobs");
+    CHECK(paramsToJson(p).find("\"chewAmplitude\":1") != std::string::npos, "params json chewAmplitude output");
+    CHECK(paramsToJson(p).find("\"chewFrequency\":0") != std::string::npos, "params json chewFrequency output");
 
     CHECK(isDevicePath("/dev/video0"), "device path detected");
     CHECK(!isDevicePath("/dev/video"), "bare prefix not a device");
