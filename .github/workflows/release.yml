@@ -69,11 +69,11 @@ jobs:
           make CXXFLAGS="-O3 -std=c++17 -Wall -Wextra -pthread -static-libgcc -static-libstdc++"
 
           STAGE="rnglitch-${VERSION}-linux-x86_64"
-          mkdir -p "dist/$STAGE"
-          install -Dm755 rnglitch "dist/$STAGE/rnglitch"
-          cp README.md LICENSE PKGBUILD "dist/$STAGE/"
-          (cd dist && tar -czf "${STAGE}.tar.gz" "$STAGE")
-          cp "dist/$STAGE/rnglitch" "dist/rnglitch-${VERSION}-linux-x86_64"
+          mkdir -p "dist/stage/$STAGE"
+          install -Dm755 rnglitch "dist/stage/$STAGE/rnglitch"
+          cp README.md LICENSE PKGBUILD "dist/stage/$STAGE/"
+          (cd dist/stage && tar -czf "../${STAGE}.tar.gz" "$STAGE")
+          cp "dist/stage/$STAGE/rnglitch" "dist/rnglitch-${VERSION}-linux-x86_64"
           (cd dist && sha256sum "${STAGE}.tar.gz" "rnglitch-${VERSION}-linux-x86_64" > SHA256SUMS)
           ls -lh dist
 
@@ -81,7 +81,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rnglitch-${{ env.TAG }}-linux-x86_64
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/rnglitch-*
+            dist/SHA256SUMS
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -113,9 +116,14 @@ jobs:
             ARGS+=(--prerelease)
           fi
 
+          ASSETS=(
+            "dist/rnglitch-${VERSION}-linux-x86_64.tar.gz"
+            "dist/rnglitch-${VERSION}-linux-x86_64"
+            "dist/SHA256SUMS"
+          )
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets."
-            gh release upload "$TAG" dist/* --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" dist/* "${ARGS[@]}"
+            gh release create "$TAG" "${ARGS[@]}" "${ASSETS[@]}"
           fi
