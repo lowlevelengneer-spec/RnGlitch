@@ -62,8 +62,8 @@ bool TemporalPlayer::next(const RingBuffer& ring, const Params& params, int fps,
                 }
             }
             if (chewRepeatsLeft_ > 0) {
-                speed = 1.0;
-                --chewPassTicksLeft_;
+                speed = chewSpeed_; // styled chews replay faster (1.25-1.5x)
+                chewPassTicksLeft_ -= chewSpeed_;
                 chewingThisTick = true;
             }
         }
@@ -181,6 +181,15 @@ void TemporalPlayer::forceBurst(int ticks) {
 
 void TemporalPlayer::forceChew() {
     std::lock_guard<std::mutex> lk(mutex_);
+    chewSpeedPending_ = 1.25; // a touch snappier than realtime replay
+    chewAmpScalePending_ = 1.0;
+    chewQueued_ = true;
+}
+
+void TemporalPlayer::forceChewStyled(double speedMul, double ampScale) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    chewSpeedPending_ = std::min(2.0, std::max(1.0, speedMul));
+    chewAmpScalePending_ = std::min(1.0, std::max(0.1, ampScale));
     chewQueued_ = true;
 }
 
@@ -192,7 +201,7 @@ bool TemporalPlayer::startChewLocked(const RingBuffer& ring, const Params& param
     //   total duration  capped at fps * (0.35 + 0.9*A) ticks
     // At the default A=0.5 that is a ~0.15–0.36s segment shown 2–3 times
     // (total <= ~0.8s); A=1 chews up to ~1.25s of old frames 4 times.
-    const double amp = params.chewAmplitude;
+    const double amp = std::min(1.0, params.chewAmplitude * chewAmpScalePending_);
     if (amp <= 0.001 || fps <= 0) return false;
     const int64_t oldest = ring.oldestSeq();
     const int64_t endSeq = int64_t(std::floor(playhead_)) - 1;
@@ -211,7 +220,10 @@ bool TemporalPlayer::startChewLocked(const RingBuffer& ring, const Params& param
     chewSegmentLen_ = len;
     chewStartSeq_ = endSeq - len + 1;
     chewRepeatsLeft_ = passes;
-    chewPassTicksLeft_ = len;
+    chewPassTicksLeft_ = double(len);
+    chewSpeed_ = chewSpeedPending_;
+    chewSpeedPending_ = 1.25; // consume the style; next chew starts default
+    chewAmpScalePending_ = 1.0;
     ++chewCount_;
     playhead_ = double(chewStartSeq_);
     eventTicksLeft_ = 0;

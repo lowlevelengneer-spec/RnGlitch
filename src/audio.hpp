@@ -88,6 +88,29 @@ private:
     double lastBeatSec_ = -10.0;
 };
 
+// Decides what a detected beat should trigger, with a hard budget: at
+// most ONE temporal jerk (chew or burst) per beat, gated by the estimated
+// beat interval so each jerk finishes before the next beat lands ("чтобы
+// они успевали"), plus an occasional vertical tear on very strong beats
+// (at most every ~2 beats). Pure logic — unit-tested directly; the
+// pipeline feeds it beats from AudioAnalyzer snapshots.
+class BeatReactor {
+public:
+    struct Actions {
+        bool chew = false;
+        bool burst = false;
+        bool tear = false;
+    };
+
+    // strength/reactivity 0..1, bpm 0 = unknown, busy = a chew is playing
+    // right now, nowSec = monotonic seconds (e.g. tick / fps).
+    Actions onBeat(double strength, double reactivity, double bpm, bool busy, double nowSec);
+
+private:
+    double nextJerkSec_ = -1e9;
+    double nextTearSec_ = -1e9;
+};
+
 // Maps friendly CLI/GUI modes to PulseAudio source names:
 // "monitor" -> system output monitor, "mic" -> default source,
 // anything else is passed through as a literal device name.

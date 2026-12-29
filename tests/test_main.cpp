@@ -499,6 +499,60 @@ static void testAudio() {
     CHECK(s1.beatSeq >= 3, "audio beat detector fires on bursts");
     CHECK(s1.lastBeatStrength > 0.1, "beat strength positive");
     CHECK(s1.bpm > 90.0 && s1.bpm < 180.0, "bpm estimate near the burst tempo");
+
+    { // BeatReactor budget: at most one temporal jerk per beat, tears rarer
+        BeatReactor reactor;
+        const double bpm = 140.0;
+        const double interval = 60.0 / bpm;
+        int jerks = 0, tears = 0, beats = 0;
+        for (double t = 0.0; t < 12.0; t += interval, ++beats) {
+            auto a = reactor.onBeat(0.9, 0.8, bpm, false, t);
+            if (a.chew || a.burst) ++jerks;
+            if (a.chew && a.burst) CHECK(false, "never chew and burst on the same beat");
+            if (a.tear) ++tears;
+        }
+        CHECK(jerks <= beats, "at most 1 temporal jerk per beat");
+        CHECK(jerks >= beats - 1, "strong beats still jerk (keeps up with tempo)");
+        CHECK(tears <= jerks * 3 / 5 + 1, "vertical tears at most every ~2 beats");
+        BeatReactor busyReactor;
+        int busyJerks = 0;
+        for (double t = 0.0; t < 5.0; t += interval) {
+            auto a = busyReactor.onBeat(0.95, 1.0, bpm, true, t); // chew still playing
+            if (a.chew || a.burst) ++busyJerks;
+        }
+        CHECK(busyJerks == 0, "no jerk while a chew is still playing (let it finish)");
+        BeatReactor weakReactor;
+        auto w = weakReactor.onBeat(0.2, 0.5, bpm, false, 0.0); // eff 0.1 < threshold
+        CHECK(!w.chew && !w.burst && !w.tear, "weak beats trigger nothing");
+    }
+    { // styled (beat) chew finishes noticeably faster than a normal chew
+        auto chewDuration = [](bool styled) {
+            Params cp;
+            cp.nearLive = true;
+            cp.jerkiness = 0.0;
+            RingBuffer ring(4000);
+            int pushed = 0;
+            for (int i = 0; i < 150; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            TemporalPlayer player(99);
+            int64_t seq = -1;
+            player.next(ring, cp, 30, false, seq);
+            if (styled)
+                player.forceChewStyled(1.5, 0.55);
+            else
+                player.forceChew();
+            int ticks = 0;
+            for (int i = 0; i < 250; ++i) {
+                ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+                if (!player.next(ring, cp, 30, false, seq)) continue;
+                if (player.chewing()) ++ticks;
+            }
+            return ticks;
+        };
+        int normal = chewDuration(false);
+        int styled = chewDuration(true);
+        CHECK(normal > 0 && styled > 0, "both chew styles engage");
+        CHECK(styled < normal, "beat-styled chew is faster than a normal chew");
+    }
 }
 
 static void testPng() {

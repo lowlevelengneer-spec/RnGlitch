@@ -141,6 +141,35 @@ void AudioAnalyzer::finishWindow() {
     }
 }
 
+BeatReactor::Actions BeatReactor::onBeat(double strength, double reactivity, double bpm,
+                                         bool busy, double nowSec) {
+    Actions a;
+    const double eff = strength * reactivity;
+    if (eff < 0.12) return a;
+    // Planned beat interval: from the tempo estimate when known, else a
+    // typical ~133 BPM. Clamped so cooldowns stay sane at extremes.
+    double interval = bpm > 20.0 ? 60.0 / bpm : 0.45;
+    interval = std::min(1.0, std::max(0.25, interval));
+
+    // Temporal jerk: at most one per beat, and only once the previous one
+    // had time to finish (cooldown ~ one beat interval).
+    if (!busy && nowSec >= nextJerkSec_) {
+        if (eff > 0.30) {
+            a.chew = true;
+        } else {
+            a.burst = true;
+        }
+        nextJerkSec_ = nowSec + std::min(1.2, std::max(0.22, interval * 0.95));
+    }
+    // Vertical tear: only on very strong beats, at most every ~2 beats.
+    // (This is the allowed second disruption on top of the temporal jerk.)
+    if (eff > 0.5 && nowSec >= nextTearSec_) {
+        a.tear = true;
+        nextTearSec_ = nowSec + std::min(2.5, std::max(0.5, interval * 1.9));
+    }
+    return a;
+}
+
 AudioAnalyzer::Snapshot AudioAnalyzer::snapshot() const {
     Snapshot s;
     s.running = running_.load();
