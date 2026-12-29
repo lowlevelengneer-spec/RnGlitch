@@ -553,6 +553,28 @@ static void testAudio() {
         CHECK(normal > 0 && styled > 0, "both chew styles engage");
         CHECK(styled < normal, "beat-styled chew is faster than a normal chew");
     }
+    { // audio mode path: jerkiness=0 (no random phases) still resyncs after
+      // a chew via the deterministic fast catch-up, back to the live edge
+        Params cp;
+        cp.nearLive = true;
+        cp.jerkiness = 0.0;
+        RingBuffer ring(4000);
+        int pushed = 0;
+        for (int i = 0; i < 150; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+        TemporalPlayer player(7);
+        int64_t seq = -1;
+        player.next(ring, cp, 30, false, seq);
+        player.forceChewStyled(1.5, 0.55);
+        bool sawChew = false;
+        for (int i = 0; i < 300; ++i) {
+            ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            if (player.next(ring, cp, 30, false, seq) && player.chewing()) sawChew = true;
+        }
+        CHECK(sawChew, "audio-mode chew engages at jerkiness=0");
+        CHECK(!player.chewing(), "audio-mode chew finishes");
+        CHECK(player.bufferedFrames(ring) <= 10.0,
+              "deterministic resync returns to the live edge without random phases");
+    }
 }
 
 static void testPng() {

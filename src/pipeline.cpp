@@ -160,8 +160,13 @@ int Pipeline::run() {
             }
         }
 
+        // Audio mode: temporal jerks come ONLY from beats (handled above)
+        // and explicit GUI buttons — never from the random jerkiness roller.
+        Params playerParams = p;
+        if (audioLive) playerParams.jerkiness = 0.0;
+
         int64_t seq = -1;
-        bool have = player_.next(ring_, p, curFps, readerDone_.load(), seq);
+        bool have = player_.next(ring_, playerParams, curFps, readerDone_.load(), seq);
         if (!have) {
             if (readerDone_.load() && player_.exhausted(ring_, true)) break;
             if (!opts_.realtime) std::this_thread::sleep_for(std::chrono::milliseconds(1));

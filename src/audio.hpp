@@ -15,12 +15,15 @@
 // output monitor ("@DEFAULT_MONITOR@"), i.e. whatever the user hears;
 // "@DEFAULT_SOURCE@" captures the microphone.
 //
-// DSP (no dependencies): per 32ms window we compute overall RMS (the
-// "level" — loud/dramatic moments) and low-passed (bass) RMS. A beat is
-// a bass-energy onset: current bass RMS well above the trailing average.
-// Beats bump an atomic counter; the pipeline polls it and reacts (chew /
-// burst / vertical tear) with strength in 0..1. BPM is estimated from
-// inter-beat intervals.
+// DSP (no dependencies): per 16ms window we compute overall RMS (the
+// "level" — loud/dramatic moments) and a transient flux (positive jumps
+// in total + high-frequency RMS). Dense/compressed music has a constant
+// bass wall, so raw bass level is a poor beat signal — transients
+// (kick clicks, snares) show up in flux instead. A beat is a flux spike
+// well above its trailing ~1s average. Beats bump a counter; the
+// pipeline polls it and reacts (chew / burst / vertical tear) with
+// strength in 0..1. BPM is estimated from inter-beat intervals, folded
+// into 60..180 (detectors also fire on eighth notes).
 //
 // If ffmpeg or the audio server is unavailable, start() fails / the
 // reader thread hits EOF and the analyzer simply stays silent — the
@@ -80,10 +83,13 @@ private:
     // is the single writer in production).
     double lowpass_ = 0.0;
     double winEnergy_ = 0.0;
-    double winBassEnergy_ = 0.0;
+    double winHpEnergy_ = 0.0;
     size_t winCount_ = 0;
-    double history_[48] = {};
-    size_t historyPos_ = 0;
+    double prevRms_ = 0.0;
+    double prevHpRms_ = 0.0;
+    double fluxHistory_[62] = {}; // ~1s of 16ms windows
+    size_t fluxPos_ = 0;
+    size_t fluxCount_ = 0;
     double timeSec_ = 0.0;
     double lastBeatSec_ = -10.0;
 };

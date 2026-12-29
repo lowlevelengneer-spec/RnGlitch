@@ -73,6 +73,19 @@ bool TemporalPlayer::next(const RingBuffer& ring, const Params& params, int fps,
         } else if (eventTicksLeft_ > 0) {
             speed = eventSpeed_;
             --eventTicksLeft_;
+        } else if (nextPhaseFast_ && lag > targetLag + 2.0 && !sourceEof) {
+            // Deterministic fast catch-up after a slow phase / chew. This
+            // does not depend on the random roll below, so resync also
+            // works with jerkiness=0 (e.g. audio mode, where jerks must
+            // come only from beats, never from the random phase roller).
+            nextPhaseFast_ = false;
+            eventSpeed_ = 1.9;
+            double surplus = std::max(0.0, double(avail - int64_t(playhead_)) - targetLag);
+            int ticks = int(surplus / std::max(0.1, eventSpeed_ - 1.0));
+            eventTicksLeft_ =
+                std::min(std::max(ticks, std::max(2, fps / 6)), std::max(3, fps * 3 / 2));
+            speed = eventSpeed_;
+            --eventTicksLeft_;
         } else if (params.jerkiness > 0.001) {
             double p = params.jerkiness * (burstTicksLeft_ > 0 ? 0.35 : 0.09);
             if (rng_.nextFloat() < p) {

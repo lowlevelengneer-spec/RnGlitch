@@ -12,8 +12,8 @@
 #include <unistd.h>
 
 namespace {
-constexpr size_t kWindowSamples = 256; // 32ms at 8kHz
-constexpr double kLowpassAlpha = 0.12; // ~150Hz cutoff at 8kHz: kick/bass band
+constexpr size_t kWindowSamples = 128; // 16ms at 8kHz
+constexpr double kLowpassAlpha = 0.12; // ~150Hz cutoff at 8kHz (splits low/high)
 } // namespace
 
 bool AudioAnalyzer::start(const std::string& ffmpegBin, const std::string& device,
@@ -95,8 +95,9 @@ void AudioAnalyzer::processPcm(const int16_t* samples, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         double x = double(samples[i]) / 32768.0;
         lowpass_ += kLowpassAlpha * (x - lowpass_);
+        const double hp = x - lowpass_;
         winEnergy_ += x * x;
-        winBassEnergy_ += lowpass_ * lowpass_;
+        winHpEnergy_ += hp * hp;
         timeSec_ += 1.0 / double(kSampleRate);
         if (++winCount_ >= kWindowSamples) finishWindow();
     }
@@ -104,30 +105,40 @@ void AudioAnalyzer::processPcm(const int16_t* samples, size_t count) {
 
 void AudioAnalyzer::finishWindow() {
     const double rms = std::sqrt(winEnergy_ / double(winCount_));
-    const double bassRms = std::sqrt(winBassEnergy_ / double(winCount_));
+    const double hpRms = std::sqrt(winHpEnergy_ / double(winCount_));
     winEnergy_ = 0.0;
-    winBassEnergy_ = 0.0;
+    winHpEnergy_ = 0.0;
     winCount_ = 0;
 
-    // Trailing bass average (history ring of the last ~1.5s of windows).
+    // Transient flux: positive jumps in total and high-frequency energy.
+    const double flux = std::max(0.0, rms - prevRms_) + std::max(0.0, hpRms - prevHpRms_);
+    prevRms_ = rms;
+    prevHpRms_ = hpRms;
+
     double avg = 0.0;
-    for (double v : history_) avg += v;
-    avg /= double(sizeof(history_) / sizeof(history_[0]));
+    for (double v : fluxHistory_) avg += v;
+    avg /= double(std::max<size_t>(fluxCount_, 1));
 
     const double now = timeSec_;
     const bool cooldownOk = (now - lastBeatSec_) > 0.18;
     double strength = 0.0;
-    if (cooldownOk && avg > 1e-6 && bassRms > avg * 1.45 && bassRms > 0.02) {
-        strength = std::min(1.0, std::max(0.15, (bassRms / avg - 1.2) * 0.9));
+    if (fluxCount_ >= 40 && cooldownOk && avg > 1e-9 && flux > 2.6 * avg && flux > 0.02) {
+        // Soft saturation: flux ratios vs the (sparse) trailing average are
+        // huge for real kick/snare transients, so a linear scale would pin
+        // everything at 1.0. (r-1)/(r+3): r=2.6 -> .33, r=5 -> .58,
+        // r=10 -> .79, r=20 -> .95.
+        const double ratio = flux / avg;
+        strength = std::min(1.0, std::max(0.15, (ratio - 1.0) / (ratio + 3.0) * 1.15));
     }
 
-    history_[historyPos_] = bassRms;
-    historyPos_ = (historyPos_ + 1) % (sizeof(history_) / sizeof(history_[0]));
+    fluxHistory_[fluxPos_] = flux;
+    fluxPos_ = (fluxPos_ + 1) % (sizeof(fluxHistory_) / sizeof(fluxHistory_[0]));
+    if (fluxCount_ < sizeof(fluxHistory_) / sizeof(fluxHistory_[0])) ++fluxCount_;
 
     std::lock_guard<std::mutex> lk(mutex_);
     // Level: fast attack, slow release so loud passages stay "hot".
-    level_ += (rms - level_) * (rms > level_ ? 0.5 : 0.08);
-    beatPulse_ *= 0.86; // ~32ms window: visibly decays over ~0.3-0.5s
+    level_ += (rms - level_) * (rms > level_ ? 0.5 : 0.04);
+    beatPulse_ *= 0.93; // 16ms window: visibly decays over ~0.3-0.5s
     if (strength > 0.0) {
         beatPulse_ = std::max(beatPulse_, strength);
         lastBeatStrength_ = strength;
@@ -135,6 +146,10 @@ void AudioAnalyzer::finishWindow() {
         double interval = now - lastBeatSec_;
         if (interval > 0.25 && interval < 2.0) {
             double instBpm = 60.0 / interval;
+            // Fold double/half-time detections (eighth-note hits read as
+            // 240-280 BPM) into the musical 60..180 range.
+            while (instBpm > 180.0) instBpm *= 0.5;
+            while (instBpm < 60.0) instBpm *= 2.0;
             bpm_ = bpm_ > 0.0 ? bpm_ * 0.6 + instBpm * 0.4 : instBpm;
         }
         lastBeatSec_ = now;
@@ -154,7 +169,7 @@ BeatReactor::Actions BeatReactor::onBeat(double strength, double reactivity, dou
     // Temporal jerk: at most one per beat, and only once the previous one
     // had time to finish (cooldown ~ one beat interval).
     if (!busy && nowSec >= nextJerkSec_) {
-        if (eff > 0.30) {
+        if (eff > 0.45) {
             a.chew = true;
         } else {
             a.burst = true;
@@ -163,7 +178,7 @@ BeatReactor::Actions BeatReactor::onBeat(double strength, double reactivity, dou
     }
     // Vertical tear: only on very strong beats, at most every ~2 beats.
     // (This is the allowed second disruption on top of the temporal jerk.)
-    if (eff > 0.5 && nowSec >= nextTearSec_) {
+    if (eff > 0.65 && nowSec >= nextTearSec_) {
         a.tear = true;
         nextTearSec_ = nowSec + std::min(2.5, std::max(0.5, interval * 1.9));
     }
