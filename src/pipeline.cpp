@@ -18,6 +18,12 @@ void Pipeline::stop() {
 void Pipeline::triggerBurst() { player_.forceBurst(std::max(1, opts_.fps * 3 / 4)); }
 void Pipeline::triggerFreeze() { player_.forceFreeze(std::max(1, opts_.fps * 2 / 3)); }
 
+void Pipeline::setDemoMode(bool enabled) {
+    if (source_) source_->setDemoMode(enabled);
+}
+
+bool Pipeline::demoMode() const { return source_ && source_->demoMode(); }
+
 PipelineStats Pipeline::stats() const {
     PipelineStats s;
     s.framesIn = framesIn_.load();
@@ -25,7 +31,12 @@ PipelineStats Pipeline::stats() const {
     s.buffered = player_.bufferedFrames(ring_);
     s.burst = player_.burstEnvelope();
     s.fpsOut = fpsOut_.load();
+    s.speed = player_.currentSpeed();
+    s.latencyMs = opts_.fps > 0 ? s.buffered * 1000.0 / double(opts_.fps) : 0.0;
     s.started = player_.started();
+    s.nearLive = params_->snapshot().nearLive;
+    s.demoRequested = source_ && source_->demoMode();
+    s.demo = source_ && source_->effectiveDemo();
     if (startedAt_.time_since_epoch().count() > 0) {
         s.uptimeSec = int64_t(
             std::chrono::duration_cast<std::chrono::seconds>(
@@ -73,7 +84,11 @@ int Pipeline::run() {
 
         Params p = params_->snapshot();
         // Keep the ring big enough for the (possibly just raised) latency.
-        size_t wantCap = size_t(p.bufferSeconds * opts_.fps) + size_t(2 * opts_.fps) + 64;
+        // In near-live mode only a small jitter window is needed; switching
+        // back to buffered mode grows the ring on the fly (resize keeps the
+        // newest frames and sequence numbers).
+        double effBufferSec = p.nearLive ? 0.25 : p.bufferSeconds;
+        size_t wantCap = size_t(effBufferSec * opts_.fps) + size_t(2 * opts_.fps) + 64;
         if (ring_.capacity() < wantCap) ring_.resize(wantCap);
 
         int64_t seq = -1;

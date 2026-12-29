@@ -32,7 +32,10 @@ void printHelp() {
         "  --width <int>          default 640\n"
         "  --height <int>         default 480\n"
         "  --fps <int>            default 30\n"
-        "  --buffer <seconds>     buffering latency for jerks/slow-mo, default 3 (2-4 recommended for calls)\n"
+        "  --buffer <seconds>     buffered-mode latency, default 3 (implies --buffered when > 0.25)\n"
+        "  --near-live            no-latency live edge (~0.1s): motion breaks into alternating\n"
+        "                       slow/fast phases (default for camera/demo/URL inputs)\n"
+        "  --buffered             old mode: play back bufferSeconds behind the writer\n"
         "  --intensity <0..2>     master glitch strength, default 0.7\n"
         "  --pixelate <int>       mosaic block px, 0=off, default 8\n"
         "  --tear <0..1>          horizontal band tearing, default 0.7\n"
@@ -43,6 +46,8 @@ void printHelp() {
         "  --jerkiness <0..1>     freeze/slow/jump event density, default 0.6\n"
         "  --seed <int>           deterministic RNG seed, default 42\n"
         "  --demo                 synthetic animated input (no camera needed)\n"
+        "  --demo-preview         start in GUI demo mode (toggle DEMO off in the GUI to go\n"
+        "                       live; the camera is opened lazily on the first switch to live)\n"
         "  --gui / --no-gui       web GUI on/Off (default on)\n"
         "  --gui-addr <host:port> default 127.0.0.1:8080\n"
         "  --loopback-raw         write YUYV directly to the loopback device\n"
@@ -64,7 +69,8 @@ struct Cli {
     double centerFocus = 1.2, jerkiness = 0.6;
     int pixelate = 8, rgbSplit = 3;
     uint64_t seed = 42;
-    bool demo = false, gui = true, loopbackRaw = false, fast = false;
+    bool demo = false, demoPreview = false, gui = true, loopbackRaw = false, fast = false;
+    bool nearLive = true, nearLiveExplicit = false;
     bool listDevices = false, help = false, version = false;
     std::string guiAddr = "127.0.0.1:8080";
     std::string encoder = "auto";
@@ -104,6 +110,9 @@ bool parseCli(int argc, char** argv, Cli& cli, std::string& error) {
         if (key == "help" || key == "h") cli.help = true;
         else if (key == "version") cli.version = true;
         else if (key == "demo") cli.demo = true;
+        else if (key == "demo-preview") cli.demoPreview = true;
+        else if (key == "near-live") { cli.nearLive = true; cli.nearLiveExplicit = true; }
+        else if (key == "buffered") { cli.nearLive = false; cli.nearLiveExplicit = true; }
         else if (key == "gui") cli.gui = true;
         else if (key == "no-gui") cli.gui = false;
         else if (key == "loopback-raw") cli.loopbackRaw = true;
@@ -120,7 +129,10 @@ bool parseCli(int argc, char** argv, Cli& cli, std::string& error) {
         else if (key == "rgb-split") { if (!toInt(cli.rgbSplit)) return false; }
         else if (key == "seed") { int s = 0; if (!toInt(s)) return false; cli.seed = uint64_t(s); }
         else if (key == "max-frames") { if (!toInt(cli.maxFrames)) return false; }
-        else if (key == "buffer") { if (!toDouble(cli.buffer)) return false; }
+        else if (key == "buffer") {
+            if (!toDouble(cli.buffer)) return false;
+            if (cli.buffer > 0.25) { cli.nearLive = false; cli.nearLiveExplicit = true; }
+        }
         else if (key == "intensity") { if (!toDouble(cli.intensity)) return false; }
         else if (key == "tear") { if (!toDouble(cli.tear)) return false; }
         else if (key == "noise") { if (!toDouble(cli.noise)) return false; }
@@ -179,9 +191,21 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // Near-live is the default for live feeds (camera/demo/URL); plain files
+    // keep the buffered playhead so fast offline processing drains correctly,
+    // unless the user explicitly asked for --near-live/--buffered.
+    const bool inputIsPlainFile = !cli.demo && !isDevicePath(cli.input) &&
+                                  cli.input.find("://") == std::string::npos;
+    if (!cli.nearLiveExplicit && inputIsPlainFile) cli.nearLive = false;
+
     // Friendly prechecks for devices (the #1 source of confusion with v4l2loopback).
-    const std::string input = cli.demo ? std::string("(demo)") : cli.input;
-    if (!cli.demo && isDevicePath(cli.input) && ::access(cli.input.c_str(), F_OK) != 0) {
+    // With --demo-preview the camera is opened lazily on the switch to live,
+    // so a missing device must not stop the GUI demo from starting.
+    const std::string input = cli.demo ? std::string("(demo)")
+                                       : cli.demoPreview ? cli.input + " (demo preview first)"
+                                                         : cli.input;
+    if (!cli.demo && !cli.demoPreview && isDevicePath(cli.input) &&
+        ::access(cli.input.c_str(), F_OK) != 0) {
         std::fprintf(stderr,
                      "rnglitch: input device %s does not exist.\n"
                      "Check `ls /dev/video*` (camera or --list-devices). "
@@ -212,17 +236,18 @@ int main(int argc, char** argv) {
     params.centerFocus = cli.centerFocus;
     params.jerkiness = cli.jerkiness;
     params.bufferSeconds = cli.buffer;
+    params.nearLive = cli.nearLive;
     auto shared = std::make_shared<SharedParams>(params);
 
     SourceOptions sopts;
     sopts.width = cli.width; sopts.height = cli.height; sopts.fps = cli.fps;
     sopts.ffmpegBin = ffmpegBin;
-    std::unique_ptr<InputSource> source;
-    if (cli.demo) {
-        source = std::make_unique<DemoSource>(sopts);
-    } else {
-        source = std::make_unique<FFmpegSource>(cli.input, sopts);
-    }
+    // The GUI can switch between the real input and the synthetic demo feed
+    // at runtime (DEMO button); with --demo there is no primary at all.
+    std::unique_ptr<InputSource> primary;
+    if (!cli.demo) primary = std::make_unique<FFmpegSource>(cli.input, sopts);
+    std::unique_ptr<InputSource> source = std::make_unique<SwitchableSource>(
+        std::move(primary), sopts, cli.demo || cli.demoPreview);
     if (!source->start(error)) {
         std::fprintf(stderr, "rnglitch: cannot start input: %s\n", error.c_str());
         return 2;
@@ -243,11 +268,10 @@ int main(int argc, char** argv) {
     popts.fps = cli.fps;
     popts.maxFrames = cli.maxFrames;
     popts.seed = cli.seed;
-    bool inputIsFile = !cli.demo && !isDevicePath(cli.input) &&
-                       cli.input.find("://") == std::string::npos;
-    popts.realtime = cli.fast ? false : !inputIsFile;
+    popts.realtime = cli.fast ? false : !inputIsPlainFile;
 
-    size_t ringCap = size_t(cli.buffer * cli.fps) + size_t(2 * cli.fps) + 64;
+    double effBufferSec = cli.nearLive ? 0.25 : cli.buffer;
+    size_t ringCap = size_t(effBufferSec * cli.fps) + size_t(2 * cli.fps) + 64;
     Pipeline pipeline(std::move(source), std::move(sink), shared, popts, ringCap);
     g_pipeline = &pipeline;
     std::signal(SIGINT, onSignal);
@@ -265,9 +289,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::printf("rnglitch: %s -> %s  %dx%d@%d  buffer=%.1fs  intensity=%.2f\n",
+    std::printf("rnglitch: %s -> %s  %dx%d@%d  %s  intensity=%.2f\n",
                 input.c_str(), cli.output.c_str(), cli.width, cli.height, cli.fps,
-                cli.buffer, cli.intensity);
+                cli.nearLive ? "near-live (~0.1s)" : "buffered", cli.intensity);
+    if (!cli.nearLive) std::printf("rnglitch: buffer=%.2fs\n", cli.buffer);
     std::fflush(stdout);
 
     int rc = pipeline.run();

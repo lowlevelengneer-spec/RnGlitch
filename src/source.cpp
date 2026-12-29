@@ -93,6 +93,58 @@ bool DemoSource::readFrame(Frame& out) {
     return true;
 }
 
+// ---------------- SwitchableSource ----------------
+
+SwitchableSource::SwitchableSource(std::unique_ptr<InputSource> primary, const SourceOptions& opts,
+                                   bool startInDemo)
+    : primary_(std::move(primary)), demo_(opts), demoMode_(startInDemo) {
+    primaryLive_ = primary_ && primary_->isLive();
+    // Defer opening a live primary (camera/URL) until the user actually
+    // switches to it, so the GUI demo can be configured first.
+    lazyPrimary_ = startInDemo && primaryLive_;
+}
+
+bool SwitchableSource::ensurePrimaryStarted() {
+    if (!primary_) return false;
+    if (primaryFailed_.load()) return false;
+    if (primaryStarted_.load()) return true;
+    std::string error;
+    if (primary_->start(error)) {
+        primaryStarted_ = true;
+        return true;
+    }
+    std::fprintf(stderr, "rnglitch: cannot start live input: %s\n", error.c_str());
+    primaryFailed_ = true;
+    return false;
+}
+
+bool SwitchableSource::start(std::string& error) {
+    if (!primary_) return true;
+    if (lazyPrimary_) return true; // started on first switch to live
+    if (ensurePrimaryStarted()) return true;
+    error = "cannot start primary input (see stderr above)";
+    return false;
+}
+
+bool SwitchableSource::readFrame(Frame& out) {
+    if (demoMode_.load() || !primary_) return demo_.readFrame(out);
+    if (ensurePrimaryStarted() && primary_->readFrame(out)) return true;
+    if (!primaryLive_) return false; // file EOF / failure propagates normally
+    if (!fallbackLogged_) {
+        std::fprintf(stderr,
+                     "rnglitch: live input unavailable, falling back to demo feed "
+                     "(toggle DEMO off in the GUI once the camera works)\n");
+        fallbackLogged_ = true;
+    }
+    primaryFailed_ = true;
+    return demo_.readFrame(out);
+}
+
+void SwitchableSource::stop() {
+    demo_.stop();
+    if (primary_) primary_->stop();
+}
+
 // ---------------- FFmpegSource ----------------
 
 FFmpegSource::FFmpegSource(std::string input, const SourceOptions& opts)

@@ -8,9 +8,20 @@
 #include "rng.hpp"
 
 // Temporal player: walks a playhead through the ring buffer at (mostly)
-// 1 frame per tick, `bufferSeconds` behind the writer. Random events change
-// the walk: freeze (speed 0), slow motion, fast-forward, or instant jumps
-// forward/back inside the buffer. This is the "рывки и замедления" part.
+// 1 frame per tick. Two regimes share this class:
+//
+//  * near-live (default for camera/demo): the playhead hugs the live edge
+//    (~3 frames behind the writer, i.e. ~0.1s at 30fps — no noticeable
+//    call latency) while motion is broken by ALTERNATING phases: slow
+//    (0.25–0.65x, brief freezes, small jumps back) followed by fast
+//    catch-up (1.5–2.4x, frames dropped) that resyncs to the live edge.
+//    A hard cap on the accumulated lag prevents slow phases from turning
+//    into seconds of delay.
+//  * buffered (`nearLive == false`): the playhead trails the writer by
+//    `bufferSeconds` and random events freeze / slow / speed up / jump
+//    inside that window, at the cost of the buffer latency.
+//
+// This is the "рывки и замедления" part.
 //
 // All durations are in ticks (= output frames). Thread-safe: the pipeline
 // calls next() once per tick, the GUI may call force*() any time.
@@ -33,6 +44,7 @@ public:
 
     double burstEnvelope() const; // 1.0 right after a burst, decaying to 0
     double bufferedFrames(const RingBuffer& ring) const; // writer ahead of playhead
+    double currentSpeed() const; // playback speed of the most recent tick (1.0 = normal)
     bool started() const;
 
 private:
@@ -44,4 +56,6 @@ private:
     double eventSpeed_ = 1.0;
     int burstTicksLeft_ = 0;
     int burstTicksTotal_ = 0;
+    double lastSpeed_ = 1.0;
+    bool nextPhaseFast_ = false; // near-live alternation: slow phase, then fast, then slow...
 };
