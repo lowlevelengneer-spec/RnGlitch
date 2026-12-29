@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../src/audio.hpp"
 #include "../src/effects.hpp"
 #include "../src/jpeg.hpp"
 #include "../src/params.hpp"
@@ -418,6 +420,85 @@ static void testEffects() {
         colours(f, after);
         CHECK(after.size() < before.size(), "pixelate reduces unique colours");
     }
+    { // vertical tear: a forced tear produces at least one column that is a
+      // cyclic vertical shift of the original column; verticalTear=0 never does
+        const int w = 64, h = 64;
+        Frame orig;
+        orig.w = w; orig.h = h;
+        orig.rgb.assign(size_t(w) * size_t(h) * 3, 0);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                size_t i = size_t(y * w + x) * 3;
+                orig.rgb[i + 0] = uint8_t((x * 37 + y * 11) % 256);
+                orig.rgb[i + 1] = uint8_t((x * 13 + y * 53) % 256);
+                orig.rgb[i + 2] = uint8_t((x * 91 + y * 7) % 256);
+            }
+        auto hasShiftedColumn = [&](const Frame& fr) {
+            // The vertical shift is gated per pixel by the weight map and
+            // later passes touch some pixels too, so look for a column that
+            // substantially matches a cyclic vertical shift of the original.
+            for (int x = 0; x < w; ++x) {
+                for (int dy = 1; dy < h; ++dy) {
+                    int same = 0;
+                    for (int y = 0; y < h; ++y) {
+                        int sy = (y + dy) % h;
+                        const uint8_t* a = &fr.rgb[size_t(y * w + x) * 3];
+                        const uint8_t* b = &orig.rgb[size_t(sy * w + x) * 3];
+                        if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2]) ++same;
+                    }
+                    if (same >= h * 55 / 100) return true;
+                }
+            }
+            return false;
+        };
+        Params vp;
+        vp.intensity = 0.05; // keep other passes nearly silent
+        vp.pixelate = 0; vp.tear = 0.0; vp.rgbSplit = 0; vp.noise = 0.0;
+        vp.verticalTear = 1.0;
+        Effects e(4242);
+        Frame torn = orig;
+        e.triggerVerticalTear();
+        e.apply(torn, vp, 0.0, 0);
+        CHECK(hasShiftedColumn(torn), "forced vertical tear shifts a column slice");
+        Params zp = vp;
+        zp.verticalTear = 0.0;
+        Effects e2(4242);
+        bool anyShift = false;
+        for (int i = 0; i < 30; ++i) {
+            Frame f = orig;
+            e2.apply(f, zp, 0.0, i);
+            if (hasShiftedColumn(f)) anyShift = true;
+        }
+        CHECK(!anyShift, "verticalTear=0 never tears vertically");
+    }
+}
+
+static void testAudio() {
+    AudioAnalyzer an;
+    std::vector<int16_t> buf(size_t(AudioAnalyzer::kSampleRate) / 10); // 100ms
+    auto fillTone = [&](double freq, double amp, double phase0) {
+        for (size_t i = 0; i < buf.size(); ++i) {
+            double t = double(i) / double(AudioAnalyzer::kSampleRate);
+            buf[i] = int16_t(amp * 32767.0 * std::sin(2.0 * 3.141592653589793 * freq * t + phase0));
+        }
+    };
+    // silence: no level, no beats
+    std::fill(buf.begin(), buf.end(), int16_t(0));
+    for (int i = 0; i < 10; ++i) an.processPcm(buf.data(), buf.size());
+    auto s0 = an.snapshot();
+    CHECK(s0.level < 0.01 && s0.beatSeq == 0, "audio silence: no level, no beats");
+    // quiet background, then periodic loud low bursts (~125 BPM pattern)
+    for (int burst = 0; burst < 8; ++burst) {
+        fillTone(220.0, 0.03, burst);
+        for (int i = 0; i < 4; ++i) an.processPcm(buf.data(), buf.size()); // 0.4s quiet
+        fillTone(55.0, 0.75, burst * 2.0);
+        an.processPcm(buf.data(), buf.size()); // 0.1s loud bass burst
+    }
+    auto s1 = an.snapshot();
+    CHECK(s1.level > 0.03, "audio level rises on loud bursts");
+    CHECK(s1.beatSeq >= 3, "audio beat detector fires on bursts");
+    CHECK(s1.lastBeatStrength > 0.1, "beat strength positive");
+    CHECK(s1.bpm > 90.0 && s1.bpm < 180.0, "bpm estimate near the burst tempo");
 }
 
 static void testPng() {
@@ -563,6 +644,10 @@ static void testParamsAndFormats() {
     applyParamsJson(p, "{\"fps\":1}");
     CHECK(p.fps == 5, "params fps minimum clamp");
     CHECK(paramsToJson(p).find("\"fps\":5") != std::string::npos, "params json fps output");
+    applyParamsJson(p, "{\"verticalTear\":0.33,\"audioReactivity\":0.9}");
+    CHECK(p.verticalTear == 0.33 && p.audioReactivity == 0.9, "params json verticalTear/audioReactivity");
+    applyParamsJson(p, "{\"verticalTear\":9,\"audioReactivity\":-1}");
+    CHECK(p.verticalTear == 1.0 && p.audioReactivity == 0.0, "params clamping verticalTear/audioReactivity");
 
     CHECK(isDevicePath("/dev/video0"), "device path detected");
     CHECK(!isDevicePath("/dev/video"), "bare prefix not a device");
@@ -625,6 +710,7 @@ int main() {
     testRingBuffer();
     testPlayer();
     testEffects();
+    testAudio();
     testJpeg();
     testSwitchableSource();
     testPng();

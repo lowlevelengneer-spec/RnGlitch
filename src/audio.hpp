@@ -1,0 +1,98 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+
+// Audio tap + beat detector for audio-reactive glitching.
+//
+// Captures mono 8kHz PCM from a PulseAudio/PipeWire source through an
+// ffmpeg subprocess ("-f pulse -i <device>"), the same way video devices
+// are handled elsewhere in RnGlitch. The default device is the system
+// output monitor ("@DEFAULT_MONITOR@"), i.e. whatever the user hears;
+// "@DEFAULT_SOURCE@" captures the microphone.
+//
+// DSP (no dependencies): per 32ms window we compute overall RMS (the
+// "level" — loud/dramatic moments) and low-passed (bass) RMS. A beat is
+// a bass-energy onset: current bass RMS well above the trailing average.
+// Beats bump an atomic counter; the pipeline polls it and reacts (chew /
+// burst / vertical tear) with strength in 0..1. BPM is estimated from
+// inter-beat intervals.
+//
+// If ffmpeg or the audio server is unavailable, start() fails / the
+// reader thread hits EOF and the analyzer simply stays silent — the
+// video pipeline is unaffected.
+class AudioAnalyzer {
+public:
+    static constexpr int kSampleRate = 8000;
+
+    struct Snapshot {
+        bool running = false;    // capture thread/process alive
+        bool available = false;  // audio data actually flowing
+        double level = 0.0;      // smoothed overall RMS, ~0..1
+        double beat = 0.0;       // decaying pulse after a beat, 0..1
+        double bpm = 0.0;        // estimated tempo (0 = unknown)
+        uint64_t beatSeq = 0;    // increments per detected beat
+        double lastBeatStrength = 0.0; // strength of the most recent beat, 0..1
+    };
+
+    AudioAnalyzer() = default;
+    ~AudioAnalyzer() { stop(); }
+    AudioAnalyzer(const AudioAnalyzer&) = delete;
+    AudioAnalyzer& operator=(const AudioAnalyzer&) = delete;
+
+    // Spawns ffmpeg capturing `device` (a PulseAudio source name).
+    // Returns false if the process could not be spawned at all (missing
+    // ffmpeg binary etc.); a missing audio server surfaces as the thread
+    // ending without data (available stays false).
+    bool start(const std::string& ffmpegBin, const std::string& device, std::string& error);
+    void stop();
+    bool running() const { return running_.load(); }
+
+    Snapshot snapshot() const;
+
+    // Feeds mono int16 samples at kSampleRate into the DSP. Used by the
+    // capture thread; also directly unit-testable with synthetic PCM.
+    void processPcm(const int16_t* samples, size_t count);
+
+private:
+    void readerLoop(int fd);
+    void finishWindow();
+
+    std::thread thread_;
+    std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> running_{false};
+    std::atomic<bool> available_{false};
+    std::atomic<int> pid_{-1};
+    std::atomic<int> readFd_{-1};
+
+    mutable std::mutex mutex_;
+    double level_ = 0.0;
+    double beatPulse_ = 0.0;
+    double lastBeatStrength_ = 0.0;
+    uint64_t beatSeq_ = 0;
+    double bpm_ = 0.0;
+
+    // DSP state (only touched by processPcm callers; the capture thread
+    // is the single writer in production).
+    double lowpass_ = 0.0;
+    double winEnergy_ = 0.0;
+    double winBassEnergy_ = 0.0;
+    size_t winCount_ = 0;
+    double history_[48] = {};
+    size_t historyPos_ = 0;
+    double timeSec_ = 0.0;
+    double lastBeatSec_ = -10.0;
+};
+
+// Maps friendly CLI/GUI modes to PulseAudio source names:
+// "monitor" -> system output monitor, "mic" -> default source,
+// anything else is passed through as a literal device name.
+inline std::string resolveAudioDevice(const std::string& mode) {
+    if (mode == "monitor") return "@DEFAULT_MONITOR@";
+    if (mode == "mic") return "@DEFAULT_SOURCE@";
+    return mode;
+}

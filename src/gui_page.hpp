@@ -145,6 +145,12 @@ input[type=range]:disabled::-webkit-slider-thumb{border-color:var(--dim);box-sha
 }
 #demoBtn:hover{filter:brightness(1.25)}
 #demoBtn.on{background:linear-gradient(135deg,#0e7d99,var(--cyn));color:#04222c;box-shadow:0 6px 20px rgba(46,230,255,.35)}
+#audioBtn{
+  width:100%;margin-top:9px;padding:13px;border-radius:12px;border:1px solid var(--amb);
+  background:transparent;color:#ffd9a8;font-weight:800;letter-spacing:1px;font-size:13.5px;cursor:pointer;transition:all .15s;
+}
+#audioBtn:hover{filter:brightness(1.25)}
+#audioBtn.on{background:linear-gradient(135deg,#b96a00,var(--amb));color:#2a1802;box-shadow:0 6px 20px rgba(255,179,71,.35)}
 kbd{
   border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;padding:0 5px;
   color:var(--cyn);font:11px ui-monospace,monospace;background:#0d0d16;
@@ -257,6 +263,7 @@ details.howto b{color:var(--txt)}
         <button class="abtn" id="chewBtn" type="button">CHEW<small>зажевать сейчас · <kbd>C</kbd></small></button>
       </div>
       <button id="demoBtn" type="button">DEMO: ВЫКЛ</button>
+      <button id="audioBtn" type="button">🔊 ЗВУК: ВЫКЛ (слушать вывод ПК)</button>
 
       <details class="howto">
         <summary>Как это работает</summary>
@@ -268,6 +275,11 @@ details.howto b{color:var(--txt)}
         происходят внутри уже записанного буфера.</p>
         <p><b>DEMO</b> — синтетическая сцена вместо камеры: настройте эффекты и «рваное» движение
         здесь, затем выключите DEMO, чтобы вернуться к камере с тем же пресетом.</p>
+        <p><b>ЗВУК</b> — RnGlitch слушает аудиовыход этого ПК (монитор PulseAudio/PipeWire). Сильные
+        биты в музыке и резкие всплески громкости в драматичных сценах вызывают зажёвывание,
+        burst-всплеск и редкие вертикальные разрывы; общая громкость усиливает глитч. Сила реакции —
+        ползунок «Реакция на звук / биты». Если в системе нет аудиосервера, плитка покажет «нет сигнала»,
+        а видео продолжит работать как обычно.</p>
       </details>
     </section>
   </div>
@@ -289,6 +301,7 @@ details.howto b{color:var(--txt)}
         <div class="tile" id="tileLat"><div class="k">Задержка</div><div class="v" id="stLat">–</div></div>
         <div class="tile" id="tileSpeed"><div class="k">Скорость</div><div class="v" id="stSpeed">–</div></div>
         <div class="tile" id="tileChews"><div class="k">Зажёвано раз</div><div class="v" id="stChews">–</div></div>
+        <div class="tile" id="tileAudio"><div class="k">Звук / BPM</div><div class="v" id="stAudio">–</div></div>
         <div class="tile" id="tileBuf"><div class="k">Буфер</div><div class="v" id="stBuf">–</div></div>
         <div class="tile" id="tileSrc"><div class="k">Источник</div><div class="v" id="stSrc">–</div></div>
         <div class="tile"><div class="k">Кадры in → out</div><div class="v" id="stFrames">–</div></div>
@@ -310,6 +323,7 @@ const DEFS=[
  ["intensity","Сила глитча (master)",0,2,0.05,"groupFx",2],
  ["pixelate","Пикселизация (блок px, 0 = выкл)",0,32,1,"groupFx",0],
  ["tear","Разрывы полос",0,1,0.05,"groupFx",2],
+ ["verticalTear","Вертикальные разрывы (редко)",0,1,0.05,"groupFx",2],
  ["rgbSplit","RGB-сплит (px)",0,24,1,"groupFx",0],
  ["noise","Шум (по чёрному в центре)",0,1,0.05,"groupFx",2],
  ["blackBoost","Упор по чёрным пикселям (степень)",0,5,0.1,"groupFx",1],
@@ -317,13 +331,14 @@ const DEFS=[
  ["jerkiness","Рывки и замедления (плотность)",0,1,0.05,"groupMotion",2],
  ["chewAmplitude","Амплитуда зажёвывания (размер отката)",0,1,0.05,"groupMotion",2],
  ["chewFrequency","Частота зажёвывания (как часто)",0,1,0.05,"groupMotion",2],
+ ["audioReactivity","Реакция на звук / биты музыки",0,1,0.05,"groupMotion",2],
  ["bufferSeconds","Буфер, сек (только в режиме БУФЕР)",0,6,0.1,"groupMotion",1],
  ["fps","FPS вывода (темп обработки)",5,60,1,"groupMotion",0],
  ["bitrateKbps","Битрейт вывода, кбит/с (0 = авто)",0,20000,100,"groupMotion",0]
 ];
 const DEFAULTS={enabled:true,nearLive:true,intensity:0.7,pixelate:8,tear:0.7,rgbSplit:3,noise:0.4,
   blackBoost:2.5,centerFocus:1.2,jerkiness:0.6,chewAmplitude:0.5,chewFrequency:0.5,bufferSeconds:3,
-  fps:30,bitrateKbps:0};
+  fps:30,bitrateKbps:0,verticalTear:0.5,audioReactivity:0.7};
 const PRESETS={
   clean:{label:"Чистый сигнал",vals:{intensity:0,pixelate:0,tear:0,rgbSplit:0,noise:0,blackBoost:0,centerFocus:0,jerkiness:0,chewAmplitude:0.5,chewFrequency:0.5}},
   soft:{label:"Лёгкий глитч",vals:{intensity:0.35,pixelate:4,tear:0.25,rgbSplit:1,noise:0.15,blackBoost:2,centerFocus:1,jerkiness:0.3,chewAmplitude:0.35,chewFrequency:0.3}},
@@ -447,6 +462,11 @@ $('demoBtn').onclick=async()=>{
   await action('toggle_demo');
   setTimeout(pollStats,200);
 };
+$('audioBtn').onclick=async()=>{
+  await action('toggle_audio');
+  toast('Аудиомонитор: переключаю… (статус — в плитке «Звук / BPM»)');
+  setTimeout(pollStats,400);
+};
 $('fsBtn').onclick=()=>{
   const w=$('previewWrap');
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
@@ -486,6 +506,13 @@ function paintStats(s){
   const db=$('demoBtn');
   db.textContent=s.demoRequested?'DEMO: ВКЛ (синтетика вместо камеры)':'DEMO: ВЫКЛ (камера)';
   db.classList.toggle('on',!!s.demoRequested);
+  const ab=$('audioBtn');
+  ab.textContent=s.audioOn?'🔊 ЗВУК: ВКЛ (слушаем вывод ПК)':'🔊 ЗВУК: ВЫКЛ (слушать вывод ПК)';
+  ab.classList.toggle('on',!!s.audioOn);
+  if(!s.audioOn)$('stAudio').textContent='выкл';
+  else if(!s.audioAvailable)$('stAudio').innerHTML='<small>нет сигнала</small>';
+  else $('stAudio').innerHTML=Math.round((s.audioLevel||0)*100)+'%'+(s.bpm>1?' <small>· '+Math.round(s.bpm)+' BPM</small>':'');
+  $('tileAudio').className='tile'+((s.audioBeat||0)>0.4?' warn':(s.audioAvailable?' fast':''));
 }
 async function pollStats(){
   try{
