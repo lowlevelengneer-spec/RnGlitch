@@ -208,7 +208,7 @@ static void testPlayer() {
         CHECK(seq >= 6, "near-live starts at the live edge (lag ~3 frames, not bufferSeconds)"); // avail=10, target=3 -> seq 7
         lp.jerkiness = 1.0;
         int64_t prev = seq;
-        int repeats = 0, skips = 0, maxLag = 0;
+        int repeats = 0, skips = 0, backwards = 0, maxLag = 0;
         double minSpeed = 99.0, maxSpeed = 0.0;
         for (int i = 0; i < 1500; ++i) {
             ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
@@ -217,6 +217,7 @@ static void testPlayer() {
             if (lag > maxLag) maxLag = lag;
             if (seq == prev) ++repeats;
             else if (seq > prev + 1) ++skips;
+            else if (seq < prev) ++backwards;
             double sp = player.currentSpeed();
             if (sp < minSpeed) minSpeed = sp;
             if (sp > maxSpeed) maxSpeed = sp;
@@ -227,6 +228,40 @@ static void testPlayer() {
         CHECK(minSpeed < 0.7, "near-live reaches slow speeds");
         CHECK(maxSpeed > 1.3, "near-live reaches fast catch-up speeds");
         CHECK(maxLag <= 60, "near-live lag stays bounded (no seconds of delay)");
+        CHECK(backwards > 0, "near-live occasionally replays old frames (chew)");
+    }
+    { // chew: a short old segment is replayed multiple times, then playback
+      // continues forward (and resyncs) — deterministic via forceChew()
+        const int cfps = 30;
+        Params cp;
+        cp.nearLive = true;
+        cp.jerkiness = 0.0; // no random phases: only the forced chew
+        RingBuffer ring(1000);
+        int pushed = 0;
+        for (int i = 0; i < 100; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+        TemporalPlayer player(777);
+        int64_t seq = -1;
+        CHECK(player.next(ring, cp, cfps, false, seq), "chew test starts");
+        player.forceChew();
+        std::vector<int64_t> shown;
+        bool sawChewing = false, sawBackward = false;
+        int64_t prev = seq;
+        for (int i = 0; i < 80; ++i) {
+            ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            if (!player.next(ring, cp, cfps, false, seq)) continue;
+            if (player.chewing()) sawChewing = true;
+            if (seq < prev) sawBackward = true;
+            shown.push_back(seq);
+            prev = seq;
+        }
+        bool nonConsecutiveRepeat = false;
+        for (size_t i = 0; i < shown.size() && !nonConsecutiveRepeat; ++i)
+            for (size_t j = i + 2; j < shown.size(); ++j)
+                if (shown[j] == shown[i]) { nonConsecutiveRepeat = true; break; }
+        CHECK(sawChewing, "forceChew engages chewing state");
+        CHECK(sawBackward, "chew jumps back to old frames");
+        CHECK(nonConsecutiveRepeat, "chew shows the same old frames again (multiple passes)");
+        CHECK(!player.chewing(), "chew finishes and releases playback");
     }
 }
 

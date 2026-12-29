@@ -17,6 +17,7 @@ void Pipeline::stop() {
 
 void Pipeline::triggerBurst() { player_.forceBurst(std::max(1, opts_.fps * 3 / 4)); }
 void Pipeline::triggerFreeze() { player_.forceFreeze(std::max(1, opts_.fps * 2 / 3)); }
+void Pipeline::triggerChew() { player_.forceChew(); }
 
 void Pipeline::setDemoMode(bool enabled) {
     if (source_) source_->setDemoMode(enabled);
@@ -34,6 +35,7 @@ PipelineStats Pipeline::stats() const {
     s.speed = player_.currentSpeed();
     s.latencyMs = opts_.fps > 0 ? s.buffered * 1000.0 / double(opts_.fps) : 0.0;
     s.started = player_.started();
+    s.chewing = player_.chewing();
     s.nearLive = params_->snapshot().nearLive;
     s.demoRequested = source_ && source_->demoMode();
     s.demo = source_ && source_->effectiveDemo();

@@ -31,6 +31,7 @@ struct PipelineStats {
     double latencyMs = 0.0;  // buffered frames expressed as milliseconds
     int64_t uptimeSec = 0;
     bool started = false;
+    bool chewing = false; // a chew replay of old frames is in progress
     bool nearLive = true;
     bool demoRequested = false; // GUI/CLI asked for the demo feed
     bool demo = false;          // effectively feeding demo frames right now
@@ -48,6 +49,7 @@ public:
 
     void triggerBurst();
     void triggerFreeze();
+    void triggerChew();
     void setDemoMode(bool enabled);
     bool demoMode() const; // requested demo mode (GUI toggle state)
     PipelineStats stats() const;

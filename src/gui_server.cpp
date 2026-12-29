@@ -39,6 +39,7 @@ button{flex:1;padding:12px;border:1px solid var(--line);border-radius:8px;backgr
 button:active{transform:translateY(1px)}
 #burstBtn{border-color:var(--mag);color:#ffb3d1}
 #freezeBtn{border-color:var(--cyn);color:#b3f2ff}
+#chewBtn{border-color:#ffb347;color:#ffd9a8}
 #demoBtn{border-color:var(--cyn);color:#b3f2ff}
 #demoBtn.on{background:var(--cyn);color:#06202a}
 input[type=range]:disabled{opacity:.35}
@@ -62,12 +63,15 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn
   <div class="btns">
     <button id="burstBtn">BURST</button>
     <button id="freezeBtn">FREEZE</button>
+    <button id="chewBtn">CHEW</button>
     <button id="demoBtn">DEMO: OFF</button>
   </div>
   <div class="hint"><b>DEMO</b> — синтетическая сцена вместо камеры: настройте эффекты и
   «рваное» движение здесь, затем выключите DEMO, чтобы вернуться к камере тем же пресетом.<br>
   <b>NEAR-LIVE</b> — задержка ~0.1 сек: картинка почти в реальном времени, а движение
   ломается чередованием замедления и ускорения (slow &rarr; fast с ре-синхронизацией к живому краю).
+  Иногда видео ещё и «зажёвывает»: откатывается на пару старых кадров и показывает их 2–3 раза.
+  Кнопка CHEW запускает то же самое вручную.
   Выключите NEAR-LIVE — заработает старый буфер на <b>bufferSeconds</b> секунд с прыжками по записи.</div>
 </section>
 <section class="panel" id="previewWrap">
@@ -126,6 +130,7 @@ async function action(a){await fetch('/api/action',{method:'POST',
   headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}).catch(()=>{});}
 document.getElementById('burstBtn').onclick=()=>action('burst');
 document.getElementById('freezeBtn').onclick=()=>action('freeze');
+document.getElementById('chewBtn').onclick=()=>action('chew');
 document.getElementById('demoBtn').onclick=async()=>{
   await action('toggle_demo');
   setTimeout(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},250);
@@ -136,7 +141,7 @@ function paintStats(s){
   stIn.textContent=s.framesIn;stOut.textContent=s.framesOut;
   stFps.textContent=s.fpsOut.toFixed(1);stBuf.textContent=Math.round(s.buffered);
   stLat.textContent=Math.round(s.latencyMs);
-  stSpeed.textContent=(s.speed||1).toFixed(2)+'x';
+  stSpeed.textContent=(s.speed||1).toFixed(2)+'x'+(s.chewing?' chew':'');
   stSrc.textContent=s.demoMode?'demo':(s.demoRequested?'live?':'live');
   const db=document.getElementById('demoBtn');
   db.textContent=s.demoRequested?'DEMO: ON':'DEMO: OFF';
@@ -244,12 +249,12 @@ std::string GuiServer::statsJson() {
     std::snprintf(buf, sizeof(buf),
                   "{\"framesIn\":%lld,\"framesOut\":%lld,\"fpsOut\":%.3g,\"buffered\":%.3g,"
                   "\"burst\":%.3g,\"speed\":%.3g,\"latencyMs\":%.3g,"
-                  "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,"
+                  "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,\"chewing\":%s,"
                   "\"demoMode\":%s,\"demoRequested\":%s}",
                   (long long)s.framesIn, (long long)s.framesOut, s.fpsOut, s.buffered, s.burst,
                   s.speed, s.latencyMs, (long long)s.uptimeSec, s.started ? "true" : "false",
-                  s.nearLive ? "true" : "false", s.demo ? "true" : "false",
-                  s.demoRequested ? "true" : "false");
+                  s.nearLive ? "true" : "false", s.chewing ? "true" : "false",
+                  s.demo ? "true" : "false", s.demoRequested ? "true" : "false");
     return std::string(buf);
 }
 
@@ -345,6 +350,7 @@ void GuiServer::handleClient(int fd) {
         sendResponse(fd, "200 OK", "application/json", params_->json());
     } else if (method == "POST" && path == "/api/action") {
         if (body.find("burst") != std::string::npos) pipeline_.triggerBurst();
+        else if (body.find("chew") != std::string::npos) pipeline_.triggerChew();
         else if (body.find("freeze") != std::string::npos) pipeline_.triggerFreeze();
         else if (body.find("toggle_demo") != std::string::npos)
             pipeline_.setDemoMode(!pipeline_.demoMode());
