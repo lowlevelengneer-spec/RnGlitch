@@ -8,9 +8,21 @@
 #include "rng.hpp"
 
 // Temporal player: walks a playhead through the ring buffer at (mostly)
-// 1 frame per tick, `bufferSeconds` behind the writer. Random events change
-// the walk: freeze (speed 0), slow motion, fast-forward, or instant jumps
-// forward/back inside the buffer. This is the "рывки и замедления" part.
+// 1 frame per tick. Two regimes share this class:
+//
+//  * near-live (default for camera/demo): the playhead hugs the live edge
+//    (~3 frames behind the writer, i.e. ~0.1s at 30fps — no noticeable
+//    call latency) while motion is broken by ALTERNATING phases: slow
+//    (0.25–0.65x, brief freezes, occasional "chew" replays of a short old
+//    segment 2–3 times) followed by fast
+//    catch-up (1.5–2.4x, frames dropped) that resyncs to the live edge.
+//    A hard cap on the accumulated lag prevents slow phases from turning
+//    into seconds of delay.
+//  * buffered (`nearLive == false`): the playhead trails the writer by
+//    `bufferSeconds` and random events freeze / slow / speed up / jump
+//    inside that window, at the cost of the buffer latency.
+//
+// This is the "рывки и замедления" part.
 //
 // All durations are in ticks (= output frames). Thread-safe: the pipeline
 // calls next() once per tick, the GUI may call force*() any time.
@@ -30,12 +42,20 @@ public:
     void forceFreeze(int ticks);
     void forceJump(int frames); // negative = back inside the buffer
     void forceBurst(int ticks);
+    // Queue a "chew" event: jump back to a short segment of already-shown
+    // frames and replay it 2–3 times, then let the fast phase resync.
+    void forceChew();
 
     double burstEnvelope() const; // 1.0 right after a burst, decaying to 0
     double bufferedFrames(const RingBuffer& ring) const; // writer ahead of playhead
+    double currentSpeed() const; // playback speed of the most recent tick (1.0 = normal)
+    bool chewing() const;        // a chew replay is in progress
     bool started() const;
 
 private:
+    // Sets up a chew segment ending at the last emitted frame. Caller must
+    // hold mutex_. Returns false when no usable old segment is available.
+    bool startChewLocked(const RingBuffer& ring, int fps);
     mutable std::mutex mutex_;
     FastRNG rng_;
     double playhead_ = 0.0;
@@ -44,4 +64,13 @@ private:
     double eventSpeed_ = 1.0;
     int burstTicksLeft_ = 0;
     int burstTicksTotal_ = 0;
+    double lastSpeed_ = 1.0;
+    bool nextPhaseFast_ = false; // near-live alternation: slow phase, then fast, then slow...
+    // Chew state: replay [chewStartSeq_, chewStartSeq_+chewSegmentLen_) for
+    // chewRepeatsLeft_ passes (counting the pass in progress).
+    bool chewQueued_ = false;
+    int chewRepeatsLeft_ = 0;
+    int chewPassTicksLeft_ = 0;
+    int chewSegmentLen_ = 0;
+    int64_t chewStartSeq_ = 0;
 };

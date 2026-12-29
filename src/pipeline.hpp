@@ -24,11 +24,17 @@ struct PipelineOptions {
 struct PipelineStats {
     int64_t framesIn = 0;
     int64_t framesOut = 0;
-    double buffered = 0.0; // frames between writer and playhead
-    double burst = 0.0;    // current burst envelope 0..1
+    double buffered = 0.0;   // frames between writer and playhead
+    double burst = 0.0;      // current burst envelope 0..1
     double fpsOut = 0.0;
+    double speed = 1.0;      // current playback speed (near-live slow/fast phases)
+    double latencyMs = 0.0;  // buffered frames expressed as milliseconds
     int64_t uptimeSec = 0;
     bool started = false;
+    bool chewing = false; // a chew replay of old frames is in progress
+    bool nearLive = true;
+    bool demoRequested = false; // GUI/CLI asked for the demo feed
+    bool demo = false;          // effectively feeding demo frames right now
 };
 
 // reader thread -> ring buffer -> (per tick) temporal player -> effects ->
@@ -43,6 +49,9 @@ public:
 
     void triggerBurst();
     void triggerFreeze();
+    void triggerChew();
+    void setDemoMode(bool enabled);
+    bool demoMode() const; // requested demo mode (GUI toggle state)
     PipelineStats stats() const;
     bool latestPreviewFrame(Frame& out) const;
 

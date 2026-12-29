@@ -19,7 +19,9 @@ struct Params {
     double blackBoost = 2.5;    // darkness emphasis exponent, 0..6 (0 = flat)
     double centerFocus = 1.2;   // radial centre emphasis, 0..4 (0 = flat)
     double jerkiness = 0.6;     // temporal events (freeze/slow/jump), 0..1
-    double bufferSeconds = 3.0; // target buffering latency, 0.3..8
+    double bufferSeconds = 3.0; // buffered-mode latency, 0..8 (ignored in near-live mode)
+    bool nearLive = true;       // stay at the live edge (~3 frames), broken motion via
+                                // alternating slow/fast phases with resync; no 3s delay
 };
 
 inline Params clampParams(Params p) {
@@ -32,18 +34,19 @@ inline Params clampParams(Params p) {
     p.blackBoost = std::min(6.0, std::max(0.0, p.blackBoost));
     p.centerFocus = std::min(4.0, std::max(0.0, p.centerFocus));
     p.jerkiness = std::min(1.0, std::max(0.0, p.jerkiness));
-    p.bufferSeconds = std::min(8.0, std::max(0.3, p.bufferSeconds));
+    p.bufferSeconds = std::min(8.0, std::max(0.0, p.bufferSeconds));
     return p;
 }
 
 inline std::string paramsToJson(const Params& p) {
-    char buf[768];
+    char buf[896];
     std::snprintf(buf, sizeof(buf),
                   "{\"enabled\":%s,\"intensity\":%.4g,\"pixelate\":%d,\"tear\":%.4g,"
                   "\"rgbSplit\":%d,\"noise\":%.4g,\"blackBoost\":%.4g,\"centerFocus\":%.4g,"
-                  "\"jerkiness\":%.4g,\"bufferSeconds\":%.4g}",
+                  "\"jerkiness\":%.4g,\"bufferSeconds\":%.4g,\"nearLive\":%s}",
                   p.enabled ? "true" : "false", p.intensity, p.pixelate, p.tear, p.rgbSplit,
-                  p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.bufferSeconds);
+                  p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.bufferSeconds,
+                  p.nearLive ? "true" : "false");
     return std::string(buf);
 }
 
@@ -94,6 +97,7 @@ inline void applyParamsJson(Params& p, const std::string& body) {
     if (detail::jsonGetDouble(body, "centerFocus", v)) p.centerFocus = v;
     if (detail::jsonGetDouble(body, "jerkiness", v)) p.jerkiness = v;
     if (detail::jsonGetDouble(body, "bufferSeconds", v)) p.bufferSeconds = v;
+    if (detail::jsonGetBool(body, "nearLive", b)) p.nearLive = b;
     p = clampParams(p);
 }
 

@@ -39,6 +39,10 @@ button{flex:1;padding:12px;border:1px solid var(--line);border-radius:8px;backgr
 button:active{transform:translateY(1px)}
 #burstBtn{border-color:var(--mag);color:#ffb3d1}
 #freezeBtn{border-color:var(--cyn);color:#b3f2ff}
+#chewBtn{border-color:#ffb347;color:#ffd9a8}
+#demoBtn{border-color:var(--cyn);color:#b3f2ff}
+#demoBtn.on{background:var(--cyn);color:#06202a}
+input[type=range]:disabled{opacity:.35}
 .onoff{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
 .onoff input{width:20px;height:20px;accent-color:var(--mag)}
 #previewWrap{padding:8px}
@@ -50,18 +54,25 @@ button:active{transform:translateY(1px)}
 kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn)}
 </style></head><body>
 <header><h1>RnGlitch</h1>
-<div class="sub">buffered glitch machine &middot; чёрное &times; центр &middot; v4l2loopback для звонков</div></header>
+<div class="sub">near-live glitch machine &middot; чёрное &times; центр &middot; v4l2loopback для звонков &middot; DEMO для настройки без камеры</div></header>
 <main>
 <section class="panel">
   <div class="onoff"><span>ЭФФЕКТЫ ВКЛЮЧЕНЫ</span><input type="checkbox" id="enabled"></div>
+  <div class="onoff"><span>NEAR-LIVE (без задержки)</span><input type="checkbox" id="nearLive"></div>
   <div id="sliders"></div>
   <div class="btns">
     <button id="burstBtn">BURST</button>
     <button id="freezeBtn">FREEZE</button>
+    <button id="chewBtn">CHEW</button>
+    <button id="demoBtn">DEMO: OFF</button>
   </div>
-  <div class="hint">BURST — вспышка глитча на ~1 сек. FREEZE — стоп-кадр.
-  Буфер <b>bufferSeconds</b> задаёт задержку: видео идёт на столько секунд позже камеры,
-  зато можно прыгать назад/вперёд, фризить и растягивать время.</div>
+  <div class="hint"><b>DEMO</b> — синтетическая сцена вместо камеры: настройте эффекты и
+  «рваное» движение здесь, затем выключите DEMO, чтобы вернуться к камере тем же пресетом.<br>
+  <b>NEAR-LIVE</b> — задержка ~0.1 сек: картинка почти в реальном времени, а движение
+  ломается чередованием замедления и ускорения (slow &rarr; fast с ре-синхронизацией к живому краю).
+  Иногда видео ещё и «зажёвывает»: откатывается на пару старых кадров и показывает их 2–3 раза.
+  Кнопка CHEW запускает то же самое вручную.
+  Выключите NEAR-LIVE — заработает старый буфер на <b>bufferSeconds</b> секунд с прыжками по записи.</div>
 </section>
 <section class="panel" id="previewWrap">
   <img id="preview" alt="preview">
@@ -70,6 +81,9 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn
     <span class="chip">out <b id="stOut">0</b></span>
     <span class="chip">fps <b id="stFps">0</b></span>
     <span class="chip">buffered <b id="stBuf">0</b> f</span>
+    <span class="chip">latency <b id="stLat">0</b> ms</span>
+    <span class="chip">speed <b id="stSpeed">1.00x</b></span>
+    <span class="chip">source <b id="stSrc">live</b></span>
     <span class="chip">burst <b id="stBurst">0.00</b></span>
     <span class="chip">uptime <b id="stUp">0</b>s</span>
   </div>
@@ -86,7 +100,7 @@ const DEFS=[
  ["blackBoost","Упор по чёрным пикселям (^)",0,5,0.1],
  ["centerFocus","Фокус на центр кадра",0,3,0.1],
  ["jerkiness","Рывки/замедления (время)",0,1,0.05],
- ["bufferSeconds","Буфер / задержка, сек",0.5,6,0.5]
+ ["bufferSeconds","Буфер, сек (при выкл. NEAR-LIVE)",0,6,0.1]
 ];
 const sliders=document.getElementById('sliders'), inputs={};
 for(const [key,label,min,max,step] of DEFS){
@@ -96,27 +110,44 @@ for(const [key,label,min,max,step] of DEFS){
   sliders.appendChild(d); inputs[key]=d.querySelector('input');
 }
 let timer=null;
-function collect(){const o={enabled:document.getElementById('enabled').checked};
+const nearLiveEl=document.getElementById('nearLive');
+function collect(){const o={enabled:document.getElementById('enabled').checked,
+  nearLive:nearLiveEl.checked};
   for(const k in inputs)o[k]=parseFloat(inputs[k].value);return o;}
+function syncNearLive(){inputs.bufferSeconds.disabled=nearLiveEl.checked;}
 function send(){fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify(collect())}).catch(()=>{});}
 function labels(){for(const k in inputs)document.getElementById('v_'+k).textContent=inputs[k].value;}
 for(const k in inputs)inputs[k].addEventListener('input',()=>{labels();
   clearTimeout(timer);timer=setTimeout(send,120);});
 document.getElementById('enabled').addEventListener('change',send);
+nearLiveEl.addEventListener('change',()=>{syncNearLive();send();});
 async function load(){try{const p=await(await fetch('/api/params')).json();
   document.getElementById('enabled').checked=!!p.enabled;
-  for(const k in inputs)if(p[k]!==undefined)inputs[k].value=p[k];labels();}catch(e){}}
+  if(p.nearLive!==undefined)nearLiveEl.checked=!!p.nearLive;
+  for(const k in inputs)if(p[k]!==undefined)inputs[k].value=p[k];labels();syncNearLive();}catch(e){}}
 async function action(a){await fetch('/api/action',{method:'POST',
   headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}).catch(()=>{});}
 document.getElementById('burstBtn').onclick=()=>action('burst');
 document.getElementById('freezeBtn').onclick=()=>action('freeze');
+document.getElementById('chewBtn').onclick=()=>action('chew');
+document.getElementById('demoBtn').onclick=async()=>{
+  await action('toggle_demo');
+  setTimeout(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},250);
+};
 const img=document.getElementById('preview');
 setInterval(()=>{img.src='/preview.png?t='+Date.now();},150);
-setInterval(async()=>{try{const s=await(await fetch('/api/stats')).json();
+function paintStats(s){
   stIn.textContent=s.framesIn;stOut.textContent=s.framesOut;
   stFps.textContent=s.fpsOut.toFixed(1);stBuf.textContent=Math.round(s.buffered);
-  stBurst.textContent=s.burst.toFixed(2);stUp.textContent=s.uptimeSec;}catch(e){}},1000);
+  stLat.textContent=Math.round(s.latencyMs);
+  stSpeed.textContent=(s.speed||1).toFixed(2)+'x'+(s.chewing?' chew':'');
+  stSrc.textContent=s.demoMode?'demo':(s.demoRequested?'live?':'live');
+  const db=document.getElementById('demoBtn');
+  db.textContent=s.demoRequested?'DEMO: ON':'DEMO: OFF';
+  db.classList.toggle('on',!!s.demoRequested);
+  stBurst.textContent=s.burst.toFixed(2);stUp.textContent=s.uptimeSec;}
+setInterval(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},500);
 load();
 </script></body></html>
 )HTML";
@@ -214,12 +245,16 @@ void GuiServer::acceptLoop() {
 
 std::string GuiServer::statsJson() {
     PipelineStats s = pipeline_.stats();
-    char buf[512];
+    char buf[1024];
     std::snprintf(buf, sizeof(buf),
                   "{\"framesIn\":%lld,\"framesOut\":%lld,\"fpsOut\":%.3g,\"buffered\":%.3g,"
-                  "\"burst\":%.3g,\"uptimeSec\":%lld,\"started\":%s}",
+                  "\"burst\":%.3g,\"speed\":%.3g,\"latencyMs\":%.3g,"
+                  "\"uptimeSec\":%lld,\"started\":%s,\"nearLive\":%s,\"chewing\":%s,"
+                  "\"demoMode\":%s,\"demoRequested\":%s}",
                   (long long)s.framesIn, (long long)s.framesOut, s.fpsOut, s.buffered, s.burst,
-                  (long long)s.uptimeSec, s.started ? "true" : "false");
+                  s.speed, s.latencyMs, (long long)s.uptimeSec, s.started ? "true" : "false",
+                  s.nearLive ? "true" : "false", s.chewing ? "true" : "false",
+                  s.demo ? "true" : "false", s.demoRequested ? "true" : "false");
     return std::string(buf);
 }
 
@@ -315,7 +350,12 @@ void GuiServer::handleClient(int fd) {
         sendResponse(fd, "200 OK", "application/json", params_->json());
     } else if (method == "POST" && path == "/api/action") {
         if (body.find("burst") != std::string::npos) pipeline_.triggerBurst();
+        else if (body.find("chew") != std::string::npos) pipeline_.triggerChew();
         else if (body.find("freeze") != std::string::npos) pipeline_.triggerFreeze();
+        else if (body.find("toggle_demo") != std::string::npos)
+            pipeline_.setDemoMode(!pipeline_.demoMode());
+        else if (body.find("demo_on") != std::string::npos) pipeline_.setDemoMode(true);
+        else if (body.find("demo_off") != std::string::npos) pipeline_.setDemoMode(false);
         sendResponse(fd, "200 OK", "application/json", "{\"ok\":true}");
     } else if (method == "GET" && path == "/api/stats") {
         sendResponse(fd, "200 OK", "application/json", statsJson());

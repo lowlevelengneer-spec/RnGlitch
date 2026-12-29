@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -114,6 +115,7 @@ static void testPlayer() {
     const int fps = 10;
     Params p;
     p.jerkiness = 0.0;
+    p.nearLive = false; // the classic buffered cases below
     p.bufferSeconds = 1.0; // latency = 10 ticks
 
     { // sequential playback once buffered (writer keeps feeding, like a camera)
@@ -189,6 +191,77 @@ static void testPlayer() {
             prev = seq;
         }
         CHECK(repeatsOrSkips > 0, "jerkiness produces freezes/jumps/slow-mo");
+    }
+    { // near-live: starts at the live edge and alternates slow/fast while
+      // staying synced (bounded lag, no seconds of delay)
+        const int nfps = 30;
+        Params lp;
+        lp.nearLive = true;
+        lp.jerkiness = 0.0;
+        lp.bufferSeconds = 3.0; // ignored while near-live
+        RingBuffer ring(10000);
+        int pushed = 0;
+        for (int i = 0; i < 10; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+        TemporalPlayer player(12345);
+        int64_t seq = -1;
+        CHECK(player.next(ring, lp, nfps, false, seq), "near-live starts immediately");
+        CHECK(seq >= 6, "near-live starts at the live edge (lag ~3 frames, not bufferSeconds)"); // avail=10, target=3 -> seq 7
+        lp.jerkiness = 1.0;
+        int64_t prev = seq;
+        int repeats = 0, skips = 0, backwards = 0, maxLag = 0;
+        double minSpeed = 99.0, maxSpeed = 0.0;
+        for (int i = 0; i < 1500; ++i) {
+            ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            if (!player.next(ring, lp, nfps, false, seq)) continue;
+            int lag = int(ring.nextSeq() - 1 - seq);
+            if (lag > maxLag) maxLag = lag;
+            if (seq == prev) ++repeats;
+            else if (seq > prev + 1) ++skips;
+            else if (seq < prev) ++backwards;
+            double sp = player.currentSpeed();
+            if (sp < minSpeed) minSpeed = sp;
+            if (sp > maxSpeed) maxSpeed = sp;
+            prev = seq;
+        }
+        CHECK(repeats > 10, "near-live slow phases repeat frames (motion slows/freezes)");
+        CHECK(skips > 10, "near-live fast phases skip frames (motion speeds up)");
+        CHECK(minSpeed < 0.7, "near-live reaches slow speeds");
+        CHECK(maxSpeed > 1.3, "near-live reaches fast catch-up speeds");
+        CHECK(maxLag <= 60, "near-live lag stays bounded (no seconds of delay)");
+        CHECK(backwards > 0, "near-live occasionally replays old frames (chew)");
+    }
+    { // chew: a short old segment is replayed multiple times, then playback
+      // continues forward (and resyncs) — deterministic via forceChew()
+        const int cfps = 30;
+        Params cp;
+        cp.nearLive = true;
+        cp.jerkiness = 0.0; // no random phases: only the forced chew
+        RingBuffer ring(1000);
+        int pushed = 0;
+        for (int i = 0; i < 100; ++i) ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+        TemporalPlayer player(777);
+        int64_t seq = -1;
+        CHECK(player.next(ring, cp, cfps, false, seq), "chew test starts");
+        player.forceChew();
+        std::vector<int64_t> shown;
+        bool sawChewing = false, sawBackward = false;
+        int64_t prev = seq;
+        for (int i = 0; i < 80; ++i) {
+            ring.push(solidFrame(2, 2, 1, 2, 3, pushed++));
+            if (!player.next(ring, cp, cfps, false, seq)) continue;
+            if (player.chewing()) sawChewing = true;
+            if (seq < prev) sawBackward = true;
+            shown.push_back(seq);
+            prev = seq;
+        }
+        bool nonConsecutiveRepeat = false;
+        for (size_t i = 0; i < shown.size() && !nonConsecutiveRepeat; ++i)
+            for (size_t j = i + 2; j < shown.size(); ++j)
+                if (shown[j] == shown[i]) { nonConsecutiveRepeat = true; break; }
+        CHECK(sawChewing, "forceChew engages chewing state");
+        CHECK(sawBackward, "chew jumps back to old frames");
+        CHECK(nonConsecutiveRepeat, "chew shows the same old frames again (multiple passes)");
+        CHECK(!player.chewing(), "chew finishes and releases playback");
     }
 }
 
@@ -344,13 +417,60 @@ static void testPng() {
     CHECK(raw == expectRaw, "png stored scanlines round-trip");
 }
 
+namespace {
+class FakeSource : public InputSource {
+public:
+    int calls = 0;
+    bool stoppedFlag = false;
+    bool readFrame(Frame& out) override {
+        ++calls;
+        out.w = 2;
+        out.h = 2;
+        out.rgb.assign(12, 77);
+        return true;
+    }
+    void stop() override { stoppedFlag = true; }
+    bool isLive() const override { return true; }
+};
+} // namespace
+
+static void testSwitchableSource() {
+    SourceOptions opts;
+    opts.width = 2;
+    opts.height = 2;
+    opts.fps = 0; // no pacing in the demo generator
+    auto* fake = new FakeSource();
+    SwitchableSource sw(std::unique_ptr<InputSource>(fake), opts, /*startInDemo=*/true);
+    std::string error;
+    CHECK(sw.start(error), "switchable source starts in demo mode (primary lazy)");
+    CHECK(sw.demoMode() && sw.effectiveDemo(), "switchable starts in demo mode");
+
+    Frame out;
+    CHECK(sw.readFrame(out) && !out.empty(), "demo frame generated while demo on");
+    CHECK(fake->calls == 0, "primary not read while demo is on");
+
+    sw.setDemoMode(false);
+    CHECK(!sw.demoMode() && !sw.effectiveDemo(), "switchable reports live mode");
+    CHECK(sw.readFrame(out) && out.rgb[0] == 77, "primary frame after switching to live");
+    CHECK(fake->calls == 1, "primary read exactly once after going live");
+
+    sw.setDemoMode(true);
+    CHECK(sw.readFrame(out), "demo frame again after toggling back");
+    CHECK(fake->calls == 1, "primary untouched while back in demo");
+
+    sw.stop();
+    CHECK(fake->stoppedFlag, "stop propagates to the primary source");
+}
+
 static void testParamsAndFormats() {
     Params p;
     applyParamsJson(p, "{\"intensity\":1.5,\"pixelate\":12,\"enabled\":false,\"bogus\":9}");
     CHECK(p.intensity == 1.5 && p.pixelate == 12 && !p.enabled, "params json partial update");
-    applyParamsJson(p, "{\"intensity\":99,\"bufferSeconds\":0.01,\"tear\":-4}");
-    CHECK(p.intensity == 2.0 && p.bufferSeconds == 0.3 && p.tear == 0.0, "params clamping");
+    applyParamsJson(p, "{\"intensity\":99,\"bufferSeconds\":-1,\"tear\":-4,\"nearLive\":false}");
+    CHECK(p.intensity == 2.0 && p.bufferSeconds == 0.0 && p.tear == 0.0 && !p.nearLive,
+          "params clamping (buffer may be 0 in near-live mode)");
     CHECK(paramsToJson(p).find("\"intensity\":2") != std::string::npos, "params json output");
+    CHECK(paramsToJson(p).find("\"nearLive\":false") != std::string::npos, "params json nearLive");
 
     CHECK(isDevicePath("/dev/video0"), "device path detected");
     CHECK(!isDevicePath("/dev/video"), "bare prefix not a device");
@@ -407,6 +527,7 @@ int main() {
     testRingBuffer();
     testPlayer();
     testEffects();
+    testSwitchableSource();
     testPng();
     testParamsAndFormats();
     testYuyv();
