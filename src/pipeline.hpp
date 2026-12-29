@@ -32,6 +32,7 @@ struct PipelineStats {
     int64_t uptimeSec = 0;
     bool started = false;
     bool chewing = false; // a chew replay of old frames is in progress
+    int64_t chews = 0;    // total chews started since pipeline start
     bool nearLive = true;
     bool demoRequested = false; // GUI/CLI asked for the demo feed
     bool demo = false;          // effectively feeding demo frames right now

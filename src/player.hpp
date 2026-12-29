@@ -14,7 +14,8 @@
 //    (~3 frames behind the writer, i.e. ~0.1s at 30fps — no noticeable
 //    call latency) while motion is broken by ALTERNATING phases: slow
 //    (0.25–0.65x, brief freezes, occasional "chew" replays of a short old
-//    segment 2–3 times) followed by fast
+//    segment; size set by Params::chewAmplitude, share of slow phases by
+//    Params::chewFrequency) followed by fast
 //    catch-up (1.5–2.4x, frames dropped) that resyncs to the live edge.
 //    A hard cap on the accumulated lag prevents slow phases from turning
 //    into seconds of delay.
@@ -43,19 +44,22 @@ public:
     void forceJump(int frames); // negative = back inside the buffer
     void forceBurst(int ticks);
     // Queue a "chew" event: jump back to a short segment of already-shown
-    // frames and replay it 2–3 times, then let the fast phase resync.
+    // frames and replay it several times (size from Params::chewAmplitude
+    // at start time), then let the fast phase resync.
     void forceChew();
 
     double burstEnvelope() const; // 1.0 right after a burst, decaying to 0
     double bufferedFrames(const RingBuffer& ring) const; // writer ahead of playhead
     double currentSpeed() const; // playback speed of the most recent tick (1.0 = normal)
     bool chewing() const;        // a chew replay is in progress
+    int64_t chewCount() const;   // total chews started (automatic + manual)
     bool started() const;
 
 private:
-    // Sets up a chew segment ending at the last emitted frame. Caller must
+    // Sets up a chew segment ending at the last emitted frame, sized by
+    // params.chewAmplitude (0 disables chewing entirely). Caller must
     // hold mutex_. Returns false when no usable old segment is available.
-    bool startChewLocked(const RingBuffer& ring, int fps);
+    bool startChewLocked(const RingBuffer& ring, const Params& params, int fps);
     mutable std::mutex mutex_;
     FastRNG rng_;
     double playhead_ = 0.0;
@@ -69,6 +73,7 @@ private:
     // Chew state: replay [chewStartSeq_, chewStartSeq_+chewSegmentLen_) for
     // chewRepeatsLeft_ passes (counting the pass in progress).
     bool chewQueued_ = false;
+    int64_t chewCount_ = 0;
     int chewRepeatsLeft_ = 0;
     int chewPassTicksLeft_ = 0;
     int chewSegmentLen_ = 0;

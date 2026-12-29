@@ -44,6 +44,8 @@ void printHelp() {
         "  --black-boost <0..6>   emphasis exponent for dark pixels, default 2.5\n"
         "  --center-focus <0..4>  radial centre emphasis, default 1.2\n"
         "  --jerkiness <0..1>     freeze/slow/jump event density, default 0.6\n"
+        "  --chew-amplitude <0..1> chew size (segment length x replay passes), default 0.5, 0=off\n"
+        "  --chew-frequency <0..1> share of slow phases that auto-chew, default 0.5\n"
         "  --seed <int>           deterministic RNG seed, default 42\n"
         "  --demo                 synthetic animated input (no camera needed)\n"
         "  --demo-preview         start in GUI demo mode (toggle DEMO off in the GUI to go\n"
@@ -67,6 +69,7 @@ struct Cli {
     double buffer = 3.0;
     double intensity = 0.7, tear = 0.7, noise = 0.4, blackBoost = 2.5;
     double centerFocus = 1.2, jerkiness = 0.6;
+    double chewAmplitude = 0.5, chewFrequency = 0.5;
     int pixelate = 8, rgbSplit = 3;
     uint64_t seed = 42;
     bool demo = false, demoPreview = false, gui = true, loopbackRaw = false, fast = false;
@@ -139,6 +142,8 @@ bool parseCli(int argc, char** argv, Cli& cli, std::string& error) {
         else if (key == "black-boost") { if (!toDouble(cli.blackBoost)) return false; }
         else if (key == "center-focus") { if (!toDouble(cli.centerFocus)) return false; }
         else if (key == "jerkiness") { if (!toDouble(cli.jerkiness)) return false; }
+        else if (key == "chew-amplitude") { if (!toDouble(cli.chewAmplitude)) return false; }
+        else if (key == "chew-frequency") { if (!toDouble(cli.chewFrequency)) return false; }
         else { error = "unknown option --" + key + " (try --help)"; return false; }
     }
     return true;
@@ -235,6 +240,8 @@ int main(int argc, char** argv) {
     params.blackBoost = cli.blackBoost;
     params.centerFocus = cli.centerFocus;
     params.jerkiness = cli.jerkiness;
+    params.chewAmplitude = cli.chewAmplitude;
+    params.chewFrequency = cli.chewFrequency;
     params.bufferSeconds = cli.buffer;
     params.nearLive = cli.nearLive;
     auto shared = std::make_shared<SharedParams>(params);

@@ -36,6 +36,7 @@ PipelineStats Pipeline::stats() const {
     s.latencyMs = opts_.fps > 0 ? s.buffered * 1000.0 / double(opts_.fps) : 0.0;
     s.started = player_.started();
     s.chewing = player_.chewing();
+    s.chews = player_.chewCount();
     s.nearLive = params_->snapshot().nearLive;
     s.demoRequested = source_ && source_->demoMode();
     s.demo = source_ && source_->effectiveDemo();
