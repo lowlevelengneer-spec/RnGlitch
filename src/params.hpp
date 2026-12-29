@@ -1,0 +1,122 @@
+#pragma once
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <string>
+
+// Live-tunable effect parameters. Owned by SharedParams so the CLI, the
+// pipeline thread and the GUI HTTP server can all reach the same copy.
+struct Params {
+    bool enabled = true;
+    double intensity = 0.7;     // master spatial-glitch strength, 0..2
+    int pixelate = 8;           // mosaic block size in px, 0 = off, 2..40
+    double tear = 0.7;          // horizontal band tearing, 0..1
+    int rgbSplit = 3;           // R/B channel shift in px, 0..32
+    double noise = 0.4;         // weighted noise injection, 0..1
+    double blackBoost = 2.5;    // darkness emphasis exponent, 0..6 (0 = flat)
+    double centerFocus = 1.2;   // radial centre emphasis, 0..4 (0 = flat)
+    double jerkiness = 0.6;     // temporal events (freeze/slow/jump), 0..1
+    double bufferSeconds = 3.0; // target buffering latency, 0.3..8
+};
+
+inline Params clampParams(Params p) {
+    p.intensity = std::min(2.0, std::max(0.0, p.intensity));
+    p.pixelate = std::min(40, std::max(0, p.pixelate));
+    if (p.pixelate == 1) p.pixelate = 2;
+    p.tear = std::min(1.0, std::max(0.0, p.tear));
+    p.rgbSplit = std::min(32, std::max(0, p.rgbSplit));
+    p.noise = std::min(1.0, std::max(0.0, p.noise));
+    p.blackBoost = std::min(6.0, std::max(0.0, p.blackBoost));
+    p.centerFocus = std::min(4.0, std::max(0.0, p.centerFocus));
+    p.jerkiness = std::min(1.0, std::max(0.0, p.jerkiness));
+    p.bufferSeconds = std::min(8.0, std::max(0.3, p.bufferSeconds));
+    return p;
+}
+
+inline std::string paramsToJson(const Params& p) {
+    char buf[768];
+    std::snprintf(buf, sizeof(buf),
+                  "{\"enabled\":%s,\"intensity\":%.4g,\"pixelate\":%d,\"tear\":%.4g,"
+                  "\"rgbSplit\":%d,\"noise\":%.4g,\"blackBoost\":%.4g,\"centerFocus\":%.4g,"
+                  "\"jerkiness\":%.4g,\"bufferSeconds\":%.4g}",
+                  p.enabled ? "true" : "false", p.intensity, p.pixelate, p.tear, p.rgbSplit,
+                  p.noise, p.blackBoost, p.centerFocus, p.jerkiness, p.bufferSeconds);
+    return std::string(buf);
+}
+
+namespace detail {
+inline bool jsonGetDouble(const std::string& body, const char* key, double& out) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = body.find(pat);
+    if (pos == std::string::npos) return false;
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return false;
+    const char* s = body.c_str() + pos + 1;
+    char* end = nullptr;
+    double v = std::strtod(s, &end);
+    if (end == s) return false;
+    out = v;
+    return true;
+}
+inline bool jsonGetBool(const std::string& body, const char* key, bool& out) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = body.find(pat);
+    if (pos == std::string::npos) return false;
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return false;
+    if (body.compare(pos + 1, 5, " true") == 0 || body.compare(pos + 1, 4, "true") == 0) {
+        out = true;
+        return true;
+    }
+    if (body.compare(pos + 1, 6, " false") == 0 || body.compare(pos + 1, 5, "false") == 0) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+} // namespace detail
+
+// Applies any subset of known keys found in a flat JSON object body.
+// Unknown keys are ignored, missing keys keep their current values.
+inline void applyParamsJson(Params& p, const std::string& body) {
+    double v;
+    bool b;
+    if (detail::jsonGetBool(body, "enabled", b)) p.enabled = b;
+    if (detail::jsonGetDouble(body, "intensity", v)) p.intensity = v;
+    if (detail::jsonGetDouble(body, "pixelate", v)) p.pixelate = int(v);
+    if (detail::jsonGetDouble(body, "tear", v)) p.tear = v;
+    if (detail::jsonGetDouble(body, "rgbSplit", v)) p.rgbSplit = int(v);
+    if (detail::jsonGetDouble(body, "noise", v)) p.noise = v;
+    if (detail::jsonGetDouble(body, "blackBoost", v)) p.blackBoost = v;
+    if (detail::jsonGetDouble(body, "centerFocus", v)) p.centerFocus = v;
+    if (detail::jsonGetDouble(body, "jerkiness", v)) p.jerkiness = v;
+    if (detail::jsonGetDouble(body, "bufferSeconds", v)) p.bufferSeconds = v;
+    p = clampParams(p);
+}
+
+class SharedParams {
+public:
+    explicit SharedParams(const Params& initial) : params_(clampParams(initial)) {}
+
+    Params snapshot() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return params_;
+    }
+    void applyJson(const std::string& body) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        applyParamsJson(params_, body);
+    }
+    std::string json() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return paramsToJson(params_);
+    }
+
+private:
+    mutable std::mutex mutex_;
+    Params params_;
+};
+
+using SharedParamsPtr = std::shared_ptr<SharedParams>;
