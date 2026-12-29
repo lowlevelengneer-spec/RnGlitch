@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -11,6 +12,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "jpeg.hpp"
 #include "png.hpp"
 
 namespace {
@@ -75,7 +77,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn
   Выключите NEAR-LIVE — заработает старый буфер на <b>bufferSeconds</b> секунд с прыжками по записи.</div>
 </section>
 <section class="panel" id="previewWrap">
-  <img id="preview" alt="preview">
+  <img id="preview" alt="preview" src="/stream.mjpg">
   <div class="chips">
     <span class="chip">in <b id="stIn">0</b></span>
     <span class="chip">out <b id="stOut">0</b></span>
@@ -87,7 +89,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--cyn
     <span class="chip">burst <b id="stBurst">0.00</b></span>
     <span class="chip">uptime <b id="stUp">0</b>s</span>
   </div>
-  <div class="hint">Превью обновляется ~7 раз/сек (PNG, без ожидания). В звонке собеседник видит чистый обработанный поток с виртуальной камеры.</div>
+  <div class="hint">Превью — realtime MJPEG-стрим с сервера (каждый обработанный кадр, как на виртуальной камере). В звонке собеседник видит тот же обработанный поток.</div>
 </section>
 </main>
 <script>
@@ -135,8 +137,8 @@ document.getElementById('demoBtn').onclick=async()=>{
   await action('toggle_demo');
   setTimeout(async()=>{try{const s=await(await fetch('/api/stats')).json();paintStats(s);}catch(e){}},250);
 };
-const img=document.getElementById('preview');
-setInterval(()=>{img.src='/preview.png?t='+Date.now();},150);
+// Превью — настоящий MJPEG-стрим: браузер сам обновляет <img> по мере
+// прихода кадров (см. src="/stream.mjpg"), JS-поллинг больше не нужен.
 function paintStats(s){
   stIn.textContent=s.framesIn;stOut.textContent=s.framesOut;
   stFps.textContent=s.fpsOut.toFixed(1);stBuf.textContent=Math.round(s.buffered);
@@ -152,10 +154,10 @@ load();
 </script></body></html>
 )HTML";
 
-bool sendAll(int fd, const std::string& data) {
+bool sendAllBytes(int fd, const uint8_t* data, size_t len) {
     size_t sent = 0;
-    while (sent < data.size()) {
-        ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, 0);
+    while (sent < len) {
+        ssize_t n = ::send(fd, data + sent, len - sent, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -164,6 +166,10 @@ bool sendAll(int fd, const std::string& data) {
         sent += size_t(n);
     }
     return true;
+}
+
+bool sendAll(int fd, const std::string& data) {
+    return sendAllBytes(fd, reinterpret_cast<const uint8_t*>(data.data()), data.size());
 }
 
 void sendResponse(int fd, const char* status, const char* contentType, const std::string& body) {
@@ -264,13 +270,12 @@ void GuiServer::servePreviewPng(int fd) {
         sendResponse(fd, "503 Service Unavailable", "text/plain", "no frame yet\n");
         return;
     }
-    const std::string bodyKey = std::to_string(f.seq);
-    (void)bodyKey;
+    const int64_t seq = pipeline_.previewSeq();
     {
         std::lock_guard<std::mutex> lk(previewMutex_);
         auto now = std::chrono::steady_clock::now();
         bool stale = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEncode_).count() >= 100;
-        if (!previewPng_.empty() && (f.seq == previewSeq_ || !stale)) {
+        if (!previewPng_.empty() && (seq == previewSeq_ || !stale)) {
             std::string body(previewPng_.begin(), previewPng_.end());
             sendResponse(fd, "200 OK", "image/png", body);
             return;
@@ -284,10 +289,58 @@ void GuiServer::servePreviewPng(int fd) {
         }
         auto png = encodePngRGB(small);
         previewPng_ = png;
-        previewSeq_ = f.seq;
+        previewSeq_ = seq;
         lastEncode_ = now;
         std::string body(previewPng_.begin(), previewPng_.end());
         sendResponse(fd, "200 OK", "image/png", body);
+    }
+}
+
+bool GuiServer::getPreviewJpeg(std::vector<uint8_t>& out, int64_t& seqOut) {
+    std::lock_guard<std::mutex> lk(previewMutex_);
+    const int64_t seq = pipeline_.previewSeq();
+    if (seq < 0) return false;
+    if (previewJpeg_.empty() || seq != previewJpegSeq_) {
+        Frame f;
+        if (!pipeline_.latestPreviewFrame(f)) return false;
+        Frame small = f;
+        if (f.w > 640) {
+            int nw = 640;
+            int nh = std::max(1, int(int64_t(f.h) * nw / f.w));
+            small = resizeNearest(f, nw, nh);
+        }
+        previewJpeg_ = encodeJpegRGB(small, 75);
+        previewJpegSeq_ = seq;
+    }
+    out = previewJpeg_;
+    seqOut = previewJpegSeq_;
+    return true;
+}
+
+void GuiServer::serveStream(int fd) {
+    const std::string header =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+        "Cache-Control: no-store, no-cache\r\n"
+        "Pragma: no-cache\r\n"
+        "Connection: close\r\n\r\n";
+    if (!sendAll(fd, header)) return;
+    int64_t lastSent = -1;
+    std::vector<uint8_t> jpeg;
+    while (running_.load()) {
+        const int64_t seq = pipeline_.previewSeq();
+        if (seq >= 0 && seq != lastSent) {
+            int64_t encodedSeq = -1;
+            if (getPreviewJpeg(jpeg, encodedSeq)) {
+                std::string partHdr = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                      std::to_string(jpeg.size()) + "\r\n\r\n";
+                if (!sendAll(fd, partHdr)) break;
+                if (!sendAllBytes(fd, jpeg.data(), jpeg.size())) break;
+                lastSent = encodedSeq;
+                continue;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 }
 
@@ -359,6 +412,8 @@ void GuiServer::handleClient(int fd) {
         sendResponse(fd, "200 OK", "application/json", "{\"ok\":true}");
     } else if (method == "GET" && path == "/api/stats") {
         sendResponse(fd, "200 OK", "application/json", statsJson());
+    } else if (method == "GET" && path == "/stream.mjpg") {
+        serveStream(fd);
     } else if (method == "GET" && path == "/preview.png") {
         servePreviewPng(fd);
     } else {

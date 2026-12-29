@@ -54,6 +54,8 @@ bool Pipeline::latestPreviewFrame(Frame& out) const {
     return true;
 }
 
+int64_t Pipeline::previewSeq() const { return previewSeq_.load(); }
+
 int Pipeline::run() {
     startedAt_ = std::chrono::steady_clock::now();
 
@@ -114,6 +116,7 @@ int Pipeline::run() {
             preview_ = frame;
         }
         ++outCount;
+        previewSeq_.store(outCount);
         framesOut_.store(outCount);
         auto now = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(now - lastOutAt).count();

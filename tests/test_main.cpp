@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../src/effects.hpp"
+#include "../src/jpeg.hpp"
 #include "../src/params.hpp"
 #include "../src/player.hpp"
 #include "../src/png.hpp"
@@ -434,6 +435,32 @@ public:
 };
 } // namespace
 
+static void testJpeg() {
+    auto checkMarkers = [&](const std::vector<uint8_t>& jpg, int w, int h, const char* msg) {
+        bool ok = jpg.size() > 20 && jpg[0] == 0xFF && jpg[1] == 0xD8 && // SOI
+                  jpg[jpg.size() - 2] == 0xFF && jpg[jpg.size() - 1] == 0xD9; // EOI
+        // Find SOF0 and verify dimensions.
+        bool sofOk = false;
+        for (size_t i = 0; i + 9 < jpg.size(); ++i) {
+            if (jpg[i] == 0xFF && jpg[i + 1] == 0xC0) {
+                int hh = (jpg[i + 5] << 8) | jpg[i + 6];
+                int ww = (jpg[i + 7] << 8) | jpg[i + 8];
+                sofOk = (ww == w && hh == h);
+                break;
+            }
+        }
+        CHECK(ok && sofOk, msg);
+    };
+    Frame grad = gradientWithBlackCentre(64, 48);
+    auto jpg = encodeJpegRGB(grad, 85);
+    checkMarkers(jpg, 64, 48, "jpeg markers/dims for gradient frame");
+    CHECK(jpg.size() < grad.rgb.size(), "jpeg smaller than raw RGB");
+    checkMarkers(encodeJpegRGB(solidFrame(16, 16, 0, 0, 0), 75), 16, 16, "jpeg solid black");
+    checkMarkers(encodeJpegRGB(solidFrame(16, 16, 255, 255, 255), 75), 16, 16, "jpeg solid white");
+    checkMarkers(encodeJpegRGB(solidFrame(1, 1, 255, 0, 0), 75), 1, 1, "jpeg 1x1 red");
+    checkMarkers(encodeJpegRGB(solidFrame(17, 9, 10, 200, 90), 50), 17, 9, "jpeg odd dims");
+}
+
 static void testSwitchableSource() {
     SourceOptions opts;
     opts.width = 2;
@@ -527,6 +554,7 @@ int main() {
     testRingBuffer();
     testPlayer();
     testEffects();
+    testJpeg();
     testSwitchableSource();
     testPng();
     testParamsAndFormats();
