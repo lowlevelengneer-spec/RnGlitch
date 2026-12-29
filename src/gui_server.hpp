@@ -17,6 +17,7 @@
 //   POST /api/params    -> partial JSON update, returns the new Params
 //   POST /api/action    -> {"action":"burst"|"freeze"}
 //   GET  /api/stats     -> pipeline counters
+//   GET  /stream.mjpg   -> realtime MJPEG stream of processed frames
 //   GET  /preview.png   -> latest processed frame (downscaled PNG)
 //   GET  /healthz       -> "ok"
 class GuiServer {
@@ -31,6 +32,8 @@ private:
     void acceptLoop();
     void handleClient(int fd);
     void servePreviewPng(int fd);
+    void serveStream(int fd); // MJPEG realtime preview (multipart/x-mixed-replace)
+    bool getPreviewJpeg(std::vector<uint8_t>& out, int64_t& seqOut);
     std::string statsJson();
 
     SharedParamsPtr params_;
@@ -41,9 +44,12 @@ private:
     std::atomic<bool> running_{false};
     std::thread acceptThread_;
 
-    // Preview PNG cache: re-encode at most every 100 ms.
+    // Preview caches. PNG re-encodes at most every 100 ms; JPEG (MJPEG
+    // stream) re-encodes whenever the pipeline publishes a new frame.
     std::mutex previewMutex_;
     std::vector<uint8_t> previewPng_;
     int64_t previewSeq_ = -2;
     std::chrono::steady_clock::time_point lastEncode_{};
+    std::vector<uint8_t> previewJpeg_;
+    int64_t previewJpegSeq_ = -2;
 };

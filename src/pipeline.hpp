@@ -54,6 +54,7 @@ public:
     bool demoMode() const; // requested demo mode (GUI toggle state)
     PipelineStats stats() const;
     bool latestPreviewFrame(Frame& out) const;
+    int64_t previewSeq() const; // monotonic counter of published previews (-1 = none yet)
 
 private:
     std::unique_ptr<InputSource> source_;
@@ -72,6 +73,7 @@ private:
 
     mutable std::mutex previewMutex_;
     Frame preview_;
+    std::atomic<int64_t> previewSeq_{-1};
 
     std::chrono::steady_clock::time_point startedAt_{};
 };
